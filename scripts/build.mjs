@@ -27,9 +27,10 @@ const uiRes = await esbuild.build({
   write: false
 });
 
-const bundledJs = uiRes.outputFiles[0].text;
+const bundledJs = uiRes.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
 const template = await fs.readFile(path.join(ROOT, 'src', 'app', 'workbench.html'), 'utf8');
-const html = template.replace('<!-- WORKBENCH_BUNDLE -->', `<script>${bundledJs}</script>`);
+// Function replacer prevents $&, $', and $$ substitution bugs inside minified JS
+const html = template.replace('<!-- WORKBENCH_BUNDLE -->', () => `<script>${bundledJs}</script>`);
 
 const outHtml = path.join(DIST, 'workbench.html');
 await fs.writeFile(outHtml, html, 'utf8');

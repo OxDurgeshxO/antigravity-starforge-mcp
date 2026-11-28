@@ -110,6 +110,12 @@ describe('MCP Protocol & SEP-1865 live stdio verification', () => {
     assert.equal(item?.mimeType, 'text/html;profile=mcp-app');
     assert.ok(item?.text.includes('<script>'), 'missing bundled JS script');
     assert.ok(!item?.text.includes('vite'), 'Zero-Vite policy violated in built HTML');
+    assert.equal(item.text.match(/<\/body>/gi)?.length, 1, 'corrupted $ replacement in bundled HTML');
+    // Verify bundled inline JS inside <script>...</script> parses with zero JS syntax errors
+    const m = item.text.match(/<script>([\s\S]*)<\/script>/);
+    assert.ok(m, 'script tag missing');
+    const vm = await import('node:vm');
+    assert.doesNotThrow(() => new vm.Script(m[1]), 'bundled workbench JS has syntax error');
     assert.ok(Buffer.byteLength(item.text, 'utf8') < 10 * 1024 * 1024);
   });
 
