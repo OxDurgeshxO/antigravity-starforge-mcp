@@ -1,0 +1,442 @@
+/**
+ * src/core/github-stars.mjs
+ * Pure domain layer: GitHub GraphQL star lists, starred repos, non-fork portfolio audit,
+ * LRU caching, and workspace-contained triage draft persistence.
+ * Zero shell interpolation (execFile shell:false only); treats remote repo metadata as untrusted data.
+ */
+import { execFile as execFileCb } from 'node:child_process';
+import { promisify } from 'node:util';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+
+const execFile = promisify(execFileCb);
+const CACHE_TTL_MS = 5 * 60 * 1000;
+const CACHE_MAX = 200;
+const REPO_SLUG_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const OWNER_RE = /^[A-Za-z0-9-]+$/;
+
+/** Bounded in-memory LRU cache with TTL */
+class LRUCache {
+  #map = new Map();
+  #max;
+  #hits = 0;
+  #misses = 0;
+
+  constructor(max = CACHE_MAX) {
+    this.#max = max;
+  }
+
+  get(key) {
+    const entry = this.#map.get(key);
+    if (!entry) {
+      this.#misses++;
+      return undefined;
+    }
+    if (Date.now() > entry.expiresAt) {
+      this.#map.delete(key);
+      this.#misses++;
+      return undefined;
+    }
+    this.#hits++;
+    this.#map.delete(key);
+    this.#map.set(key, entry);
+    return entry.value;
+  }
+
+  set(key, value, ttl = CACHE_TTL_MS) {
+    if (this.#map.size >= this.#max) {
+      this.#map.delete(this.#map.keys().next().value);
+    }
+    this.#map.set(key, { value, expiresAt: Date.now() + ttl });
+  }
+
+  stats() {
+    return { hits: this.#hits, misses: this.#misses, size: this.#map.size };
+  }
+}
+
+export const MOCK_LISTS = [
+  { id: 'list_1', name: 'skills', description: 'Agentic skills and MCP references', isPrivate: false, itemCount: 2, items: [
+    { full_name: 'modelcontextprotocol/servers', language: 'TypeScript', topics: ['mcp', 'ai'], stargazers_count: 5000, description: 'Official MCP servers', html_url: 'https://github.com/modelcontextprotocol/servers', pushed_at: '2026-11-20T00:00:00Z' },
+    { full_name: 'github/github-mcp-server', language: 'Go', topics: ['mcp', 'github'], stargazers_count: 14000, description: 'GitHub MCP Server', html_url: 'https://github.com/github/github-mcp-server', pushed_at: '2026-11-21T00:00:00Z' }
+  ]},
+  { id: 'list_2', name: '26nov', description: 'Chrome extension & design extractors', isPrivate: false, itemCount: 1, items: [
+    { full_name: 'Manavarya09/design-extract', language: 'JavaScript', topics: ['chrome-extension', 'design-tokens'], stargazers_count: 1200, description: 'Design system extractor extension', html_url: 'https://github.com/Manavarya09/design-extract', pushed_at: '2026-11-26T00:00:00Z' }
+  ]},
+  { id: 'list_3', name: 'TO BE REMOVED', description: 'Empty cleanup bucket', isPrivate: true, itemCount: 0, items: [] }
+];
+
+export const MOCK_REPOS = [
+  ...MOCK_LISTS[0].items.map((r, i) => ({ id: i + 1, listName: 'skills', ...r })),
+  ...MOCK_LISTS[1].items.map((r, i) => ({ id: i + 10, listName: '26nov', ...r })),
+  { id: 20, listName: null, full_name: 'evanw/esbuild', language: 'Go', topics: ['bundler', 'build'], stargazers_count: 38000, description: 'Fast JS bundler', html_url: 'https://github.com/evanw/esbuild', pushed_at: '2026-11-18T00:00:00Z' }
+];
+
+export const MOCK_OWNED_REPOS = [
+  { name: 'mini-redis', isPrivate: false, isArchived: false, isFork: false, stargazers_count: 4, description: 'TypeScript RESP2 wire-protocol TCP server', primaryLanguage: { name: 'TypeScript' }, licenseInfo: { spdxId: 'MIT' }, pushedAt: '2026-11-22T10:33:24Z', hasReadme: true },
+  { name: 'RoleRadar', isPrivate: false, isArchived: false, isFork: false, stargazers_count: 2, description: 'Job telemetry & role radar', primaryLanguage: { name: 'TypeScript' }, licenseInfo: { spdxId: 'MIT' }, pushedAt: '2026-11-22T13:53:44Z', hasReadme: true },
+  { name: 'ROLEFIT', isPrivate: true, isArchived: true, isFork: false, stargazers_count: 0, description: 'Duplicate archived trial', primaryLanguage: { name: 'TypeScript' }, licenseInfo: null, pushedAt: '2026-09-09T09:55:52Z', hasReadme: false },
+  { name: 'composio', isPrivate: false, isArchived: false, isFork: true, stargazers_count: 0, description: 'Fork', primaryLanguage: { name: 'Python' }, licenseInfo: { spdxId: 'MIT' }, pushedAt: '2026-11-18T10:06:37Z', hasReadme: true }
+];
+
+/** Strip ASCII control chars from untrusted GitHub API text */
+export function sanitizeText(value, maxLen = 400) {
+  if (typeof value !== 'string') return '';
+  return value.replace(/[\u0000-\u001F\u007F]/g, ' ').trim().slice(0, maxLen);
+}
+
+/** Score non-fork repo portfolio readiness 0..10 */
+export function scoreRepoReadiness(repo) {
+  let score = 0;
+  if (repo.description && repo.description.length > 10) score += 2;
+  if (repo.hasReadme !== false) score += 2;
+  if (repo.licenseInfo?.spdxId) score += 2;
+  if (repo.primaryLanguage?.name || repo.language) score += 2;
+  if (!repo.isArchived) score += 2;
+  return score;
+}
+
+export class GitHubStars {
+  #token;
+  #mock;
+  #cache = new LRUCache();
+  #ghRunner;
+
+  constructor({ token = process.env.GITHUB_TOKEN ?? '', _mock = false, _ghRunner } = {}) {
+    this.#mock = Boolean(_mock || process.env.STARFORGE_MOCK === '1');
+    this.#token = token;
+    this.#ghRunner = _ghRunner ?? ((args) => execFile('gh', args, { shell: false, timeout: 10000 }));
+  }
+
+  cacheStats() {
+    return this.#cache.stats();
+  }
+
+  async #runGraphql(query, variables = {}) {
+    if (this.#token) {
+      const res = await fetch('https://api.github.com/graphql', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${this.#token}`,
+          'Content-Type': 'application/json',
+          'User-Agent': 'antigravity-starforge-mcp'
+        },
+        body: JSON.stringify({ query, variables })
+      });
+      if (!res.ok) throw new Error(`GitHub GraphQL ${res.status}`);
+      const json = await res.json();
+      if (json.errors?.length) throw new Error(json.errors[0].message);
+      return json.data;
+    }
+
+    const args = ['api', 'graphql', '-f', `query=${query}`];
+    for (const [k, v] of Object.entries(variables)) {
+      if (typeof v === 'number') args.push('-F', `${k}=${v}`);
+      else args.push('-f', `${k}=${String(v)}`);
+    }
+    const { stdout } = await this.#ghRunner(args);
+    const json = JSON.parse(stdout);
+    if (json.errors?.length) throw new Error(json.errors[0].message);
+    return json.data;
+  }
+
+  async #runRest(apiPath) {
+    if (this.#token) {
+      const res = await fetch(`https://api.github.com${apiPath}`, {
+        headers: {
+          Authorization: `Bearer ${this.#token}`,
+          Accept: 'application/vnd.github+json',
+          'X-GitHub-Api-Version': '2022-11-28',
+          'User-Agent': 'antigravity-starforge-mcp'
+        }
+      });
+      if (!res.ok) throw new Error(`GitHub API ${res.status}`);
+      return res.json();
+    }
+    const { stdout } = await this.#ghRunner(['api', apiPath]);
+    return JSON.parse(stdout);
+  }
+
+  async listCollections() {
+    const key = 'collections:all';
+    const cached = this.#cache.get(key);
+    if (cached) return cached;
+
+    if (this.#mock) {
+      const result = {
+        lists: MOCK_LISTS.map(({ id, name, description, isPrivate, itemCount }) => ({
+          id, name, description: sanitizeText(description), isPrivate, itemCount
+        })),
+        totalLists: MOCK_LISTS.length
+      };
+      this.#cache.set(key, result);
+      return result;
+    }
+
+    const data = await this.#runGraphql(`
+      query {
+        viewer {
+          lists(first: 50) {
+            nodes { id name description isPrivate items { totalCount } }
+          }
+        }
+      }
+    `);
+    const nodes = data?.viewer?.lists?.nodes ?? [];
+    const lists = nodes.map((n) => ({
+      id: n.id,
+      name: sanitizeText(n.name, 100),
+      description: sanitizeText(n.description),
+      isPrivate: Boolean(n.isPrivate),
+      itemCount: n.items?.totalCount ?? 0
+    }));
+    const result = { lists, totalLists: lists.length };
+    this.#cache.set(key, result);
+    return result;
+  }
+
+  async getListItems(listName, { first = 50 } = {}) {
+    if (!listName || typeof listName !== 'string') throw new Error('listName is required');
+    const cleanName = listName.trim();
+    const key = `list-items:${cleanName}:${first}`;
+    const cached = this.#cache.get(key);
+    if (cached) return cached;
+
+    if (this.#mock) {
+      const found = MOCK_LISTS.find((l) => l.name.toLowerCase() === cleanName.toLowerCase());
+      const items = (found?.items ?? []).slice(0, first).map((r) => ({
+        ...r,
+        description: sanitizeText(r.description)
+      }));
+      const result = { listName: cleanName, items, total: items.length };
+      this.#cache.set(key, result);
+      return result;
+    }
+
+    const data = await this.#runGraphql(`
+      query($first: Int!) {
+        viewer {
+          lists(first: 50) {
+            nodes {
+              name
+              items(first: $first) {
+                nodes {
+                  ... on Repository {
+                    nameWithOwner
+                    description
+                    url
+                    stargazerCount
+                    pushedAt
+                    primaryLanguage { name }
+                    repositoryTopics(first: 8) { nodes { topic { name } } }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    `, { first });
+
+    const target = (data?.viewer?.lists?.nodes ?? []).find(
+      (n) => n.name?.toLowerCase() === cleanName.toLowerCase()
+    );
+    const items = (target?.items?.nodes ?? [])
+      .filter((r) => r?.nameWithOwner)
+      .map((r) => ({
+        full_name: r.nameWithOwner,
+        description: sanitizeText(r.description),
+        html_url: r.url,
+        stargazers_count: r.stargazerCount ?? 0,
+        pushed_at: r.pushedAt ?? '',
+        language: r.primaryLanguage?.name ?? null,
+        topics: (r.repositoryTopics?.nodes ?? []).map((t) => t.topic?.name).filter(Boolean)
+      }));
+    const result = { listName: cleanName, items, total: items.length };
+    this.#cache.set(key, result);
+    return result;
+  }
+
+  async listStarred({ page = 1, perPage = 30 } = {}) {
+    const key = `starred:${page}:${perPage}`;
+    const cached = this.#cache.get(key);
+    if (cached) return cached;
+
+    if (this.#mock) {
+      const start = (page - 1) * perPage;
+      const items = MOCK_REPOS.slice(start, start + perPage);
+      const result = { items, total: MOCK_REPOS.length, hasMore: start + perPage < MOCK_REPOS.length };
+      this.#cache.set(key, result);
+      return result;
+    }
+
+    const raw = await this.#runRest(`/user/starred?page=${page}&per_page=${perPage}`);
+    const items = raw.map((r) => ({
+      id: r.id,
+      full_name: r.full_name,
+      language: r.language ?? null,
+      topics: Array.isArray(r.topics) ? r.topics : [],
+      stargazers_count: r.stargazers_count ?? 0,
+      description: sanitizeText(r.description),
+      html_url: r.html_url,
+      pushed_at: r.pushed_at ?? ''
+    }));
+    const result = { items, total: items.length, hasMore: items.length === perPage };
+    this.#cache.set(key, result);
+    return result;
+  }
+
+  async search({ language, topic, query } = {}) {
+    const { items: allItems } = this.#mock
+      ? { items: [...MOCK_REPOS] }
+      : await this.listStarred({ page: 1, perPage: 100 });
+    let filtered = allItems;
+    if (language) {
+      filtered = filtered.filter((r) => (r.language ?? '').toLowerCase() === language.toLowerCase());
+    }
+    if (topic) {
+      filtered = filtered.filter((r) => (r.topics ?? []).includes(topic));
+    }
+    if (query) {
+      const q = query.toLowerCase();
+      filtered = filtered.filter(
+        (r) =>
+          r.full_name.toLowerCase().includes(q) ||
+          (r.description ?? '').toLowerCase().includes(q)
+      );
+    }
+    return { items: filtered, total: filtered.length };
+  }
+
+  async getDetails(fullName) {
+    if (!fullName || !REPO_SLUG_RE.test(fullName) || fullName.includes('..')) {
+      throw new Error('Invalid repository slug: expected owner/repo');
+    }
+    const key = `detail:${fullName}`;
+    const cached = this.#cache.get(key);
+    if (cached) return cached;
+
+    if (this.#mock) {
+      const repo = MOCK_REPOS.find((r) => r.full_name === fullName) ?? {
+        ...MOCK_REPOS[0],
+        full_name: fullName
+      };
+      this.#cache.set(key, repo);
+      return repo;
+    }
+
+    const r = await this.#runRest(`/repos/${fullName}`);
+    const repo = {
+      id: r.id,
+      full_name: r.full_name,
+      description: sanitizeText(r.description),
+      language: r.language ?? null,
+      topics: Array.isArray(r.topics) ? r.topics : [],
+      stargazers_count: r.stargazers_count ?? 0,
+      html_url: r.html_url,
+      pushed_at: r.pushed_at ?? ''
+    };
+    this.#cache.set(key, repo);
+    return repo;
+  }
+
+  async auditNonForks(owner = 'OxDurgeshxO') {
+    if (!OWNER_RE.test(owner)) throw new Error('Invalid GitHub owner handle');
+    const key = `audit:${owner}`;
+    const cached = this.#cache.get(key);
+    if (cached) return cached;
+
+    let repos;
+    if (this.#mock) {
+      repos = MOCK_OWNED_REPOS;
+    } else {
+      const data = await this.#runGraphql(`
+        query($owner: String!) {
+          user(login: $owner) {
+            repositories(first: 40, orderBy: { field: PUSHED_AT, direction: DESC }) {
+              nodes {
+                name isPrivate isArchived isFork stargazerCount description pushedAt
+                primaryLanguage { name }
+                licenseInfo { spdxId }
+                readme: object(expression: "HEAD:README.md") { ... on Blob { byteSize } }
+              }
+            }
+          }
+        }
+      `, { owner });
+      repos = (data?.user?.repositories?.nodes ?? []).map((r) => ({
+        name: r.name,
+        isPrivate: Boolean(r.isPrivate),
+        isArchived: Boolean(r.isArchived),
+        isFork: Boolean(r.isFork),
+        stargazers_count: r.stargazerCount ?? 0,
+        description: sanitizeText(r.description),
+        primaryLanguage: r.primaryLanguage,
+        licenseInfo: r.licenseInfo,
+        pushedAt: r.pushedAt,
+        hasReadme: Boolean(r.readme?.byteSize > 0)
+      }));
+    }
+
+    const nonForks = repos
+      .filter((r) => !r.isFork)
+      .map((r) => ({
+        name: r.name,
+        isPrivate: r.isPrivate,
+        isArchived: r.isArchived,
+        language: r.primaryLanguage?.name ?? null,
+        license: r.licenseInfo?.spdxId ?? null,
+        hasReadme: Boolean(r.hasReadme),
+        stargazers_count: r.stargazers_count ?? 0,
+        pushedAt: r.pushedAt,
+        readinessScore: scoreRepoReadiness(r)
+      }));
+
+    const result = {
+      owner,
+      totalOwned: repos.length,
+      nonForkCount: nonForks.length,
+      activeCount: nonForks.filter((r) => !r.isArchived).length,
+      repos: nonForks
+    };
+    this.#cache.set(key, result);
+    return result;
+  }
+}
+
+/**
+ * Safely resolve and persist triage draft markdown strictly within scratchRoot.
+ * Prevents path traversal (`..`), null bytes, and external symlinks.
+ */
+export async function saveTriageDraft({ decisions = [], filename = 'triage-draft.md', scratchRoot }) {
+  if (!scratchRoot) throw new Error('scratchRoot is required');
+  if (!Array.isArray(decisions)) throw new Error('decisions must be an array');
+  if (typeof filename !== 'string' || filename.includes('..') || path.isAbsolute(filename) || !/^[A-Za-z0-9_.-]+\.(md|json)$/.test(filename)) {
+    throw new Error('Invalid draft filename: traversal or disallowed characters rejected');
+  }
+
+  await fsp.mkdir(scratchRoot, { recursive: true });
+  const realRoot = fs.realpathSync(scratchRoot);
+  const resolved = path.resolve(realRoot, filename);
+  if (resolved !== realRoot && !resolved.startsWith(realRoot + path.sep)) {
+    throw new Error('Path traversal rejected: escapes scratch directory');
+  }
+
+  const lines = [
+    '# StarForge Triage Draft',
+    `Updated: ${new Date().toISOString()}`,
+    '',
+    '| Repo | Mode | Action | Note |',
+    '|---|---|---|---|',
+    ...decisions.map((d) => {
+      const repo = sanitizeText(d.fullName, 120);
+      const mode = sanitizeText(d.mode ?? 'utility', 40);
+      const act = sanitizeText(d.action, 40);
+      const note = sanitizeText(d.note ?? '', 200);
+      return `| ${repo} | ${mode} | ${act} | ${note} |`;
+    })
+  ];
+  await fsp.writeFile(resolved, lines.join('\n') + '\n', 'utf8');
+  return { saved: decisions.length, file: resolved };
+}
