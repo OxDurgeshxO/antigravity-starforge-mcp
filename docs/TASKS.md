@@ -14,3 +14,4 @@
 - [x] Author `~/.gemini/config/plugins/repoforge/` (`plugin.json`, `mcp_config.json`, `instructions.md`, `skills/repoforge/SKILL.md`, `assets/logo.svg`)
 - [x] Author `~/.gemini/config/sidecars/daily-repoforge-sync/sidecar.json`
 - [x] Run `npm run build`, mirror `dist/`, and verify `npm run typecheck && npm test` (14/14 passed)
+- [x] Add GitHub Actions CI workflow (`.github/workflows/ci.yml`) and push to private repo
