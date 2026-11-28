@@ -16,8 +16,11 @@ interface StarRepo {
   language?: string | null;
   stargazers_count?: number;
   html_url?: string;
+  pushed_at?: string;
   topics?: string[];
   listName?: string | null;
+  isArchived?: boolean;
+  isStale?: boolean;
 }
 
 interface StarListMeta {
@@ -36,22 +39,30 @@ interface Decision {
   note?: string;
 }
 
-const app = new App({ name: 'StarForge', version: '0.2.0' }, {});
+const app = new App({ name: 'StarForge', version: '0.3.0' }, {});
 const DAILY_MS = 24 * 60 * 60 * 1000;
+const ACTIONS: TriageAction[] = ['keep', 'explore', 'archive', 'remove'];
 
 let allRepos: StarRepo[] = [];
 let allLists: StarListMeta[] = [];
 let activeMode: TriageMode = 'utility';
 let lastSyncedAt = 0;
 let syncing = false;
+let canOpenLinks = false;
+let canMessage = false;
+let selectedIndex = -1;
+let renderedRepos: StarRepo[] = [];
 const decisions = new Map<string, Decision>();
 
 const els = {
   count: () => document.getElementById('count')!,
   status: () => document.getElementById('status')!,
+  tagSummary: () => document.getElementById('tag-summary')!,
   search: () => document.getElementById('search') as HTMLInputElement,
   listFilter: () => document.getElementById('list-filter') as HTMLSelectElement,
   langFilter: () => document.getElementById('lang-filter') as HTMLSelectElement,
+  triageFilter: () => document.getElementById('triage-filter') as HTMLSelectElement,
+  sortSelect: () => document.getElementById('sort-select') as HTMLSelectElement,
   modeBtn: () => document.getElementById('mode-toggle') as HTMLButtonElement,
   refreshBtn: () => document.getElementById('refresh-btn') as HTMLButtonElement,
   repoList: () => document.getElementById('repo-list')!,
@@ -61,6 +72,14 @@ const els = {
 
 function setStatus(msg: string) {
   els.status().textContent = msg;
+}
+
+function updateTagSummary() {
+  const counts: Record<TriageAction, number> = { keep: 0, explore: 0, archive: 0, remove: 0 };
+  for (const d of decisions.values()) {
+    if (d.action in counts) counts[d.action]++;
+  }
+  els.tagSummary().textContent = `Tagged: ${decisions.size} (keep ${counts.keep} · explore ${counts.explore} · archive ${counts.archive} · remove ${counts.remove})`;
 }
 
 function applyThemeContext(ctx: any) {
@@ -88,10 +107,6 @@ function populateSelect(select: HTMLSelectElement, allLabel: string, options: { 
 
 async function persistDraft() {
   const payload = [...decisions.values()];
-  if (!payload.length) {
-    setStatus('No triage tags selected yet.');
-    return;
-  }
   try {
     setStatus('Saving triage draft to scratch/…');
     const res = await app.callServerTool({
@@ -106,18 +121,41 @@ async function persistDraft() {
   }
 }
 
+function toggleTag(fullName: string, act: TriageAction) {
+  if (decisions.get(fullName)?.action === act) decisions.delete(fullName);
+  else decisions.set(fullName, { fullName, mode: activeMode, action: act });
+  render();
+  void persistDraft();
+}
+
 function render() {
   const q = els.search().value.trim().toLowerCase();
   const lang = els.langFilter().value;
+  const triage = els.triageFilter().value;
+  const sort = els.sortSelect().value;
+
   const filtered = allRepos.filter((r) => {
     if (lang && r.language !== lang) return false;
+    const act = decisions.get(r.full_name)?.action;
+    if (triage === 'untriaged' && act) return false;
+    if (triage && triage !== 'untriaged' && act !== triage) return false;
     if (q) {
-      const hay = `${r.full_name} ${r.description ?? ''}`.toLowerCase();
+      const hay = `${r.full_name} ${r.description ?? ''} ${(r.topics ?? []).join(' ')}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
   });
 
+  filtered.sort((a, b) => {
+    if (sort === 'stars') return (b.stargazers_count ?? 0) - (a.stargazers_count ?? 0);
+    if (sort === 'name') return a.full_name.toLowerCase().localeCompare(b.full_name.toLowerCase());
+    return String(b.pushed_at ?? '').localeCompare(String(a.pushed_at ?? ''));
+  });
+
+  renderedRepos = filtered;
+  if (selectedIndex >= renderedRepos.length) selectedIndex = renderedRepos.length - 1;
+
+  updateTagSummary();
   els.count().textContent = `${filtered.length} / ${allRepos.length} repos`;
   const container = els.repoList();
   container.replaceChildren();
@@ -130,21 +168,51 @@ function render() {
     return;
   }
 
-  for (const repo of filtered) {
+  filtered.forEach((repo, idx) => {
     const card = document.createElement('article');
-    card.className = 'repo-card';
+    card.className = `repo-card${idx === selectedIndex ? ' selected' : ''}`;
+    card.addEventListener('click', () => { selectedIndex = idx; });
 
     const info = document.createElement('div');
     info.className = 'repo-info';
 
-    const title = document.createElement('div');
-    title.className = 'repo-name';
-    title.textContent = repo.full_name;
-    info.appendChild(title);
+    const titleRow = document.createElement('div');
+    titleRow.className = 'title-row';
+
+    const titleBtn = document.createElement('button');
+    titleBtn.type = 'button';
+    titleBtn.className = 'repo-name';
+    titleBtn.textContent = repo.full_name;
+    titleBtn.addEventListener('click', () => {
+      if (canOpenLinks && repo.html_url?.startsWith('https://')) {
+        void app.openLink({ url: repo.html_url });
+      }
+    });
+    titleRow.appendChild(titleBtn);
+
+    if (repo.isArchived) {
+      const p = document.createElement('span');
+      p.className = 'pill danger';
+      p.textContent = 'Archived';
+      titleRow.appendChild(p);
+    } else if (repo.isStale) {
+      const p = document.createElement('span');
+      p.className = 'pill warn';
+      p.textContent = 'Stale >2y';
+      titleRow.appendChild(p);
+    }
+
+    for (const topic of (repo.topics ?? []).slice(0, 3)) {
+      const tp = document.createElement('span');
+      tp.className = 'pill';
+      tp.textContent = topic;
+      titleRow.appendChild(tp);
+    }
+    info.appendChild(titleRow);
 
     const desc = document.createElement('div');
     desc.className = 'repo-desc';
-    desc.textContent = repo.description ?? 'No description';
+    desc.textContent = repo.description || 'No description';
     info.appendChild(desc);
 
     const meta = document.createElement('div');
@@ -157,35 +225,62 @@ function render() {
     const starSp = document.createElement('span');
     starSp.textContent = `★ ${(repo.stargazers_count ?? 0).toLocaleString()}`;
     meta.appendChild(starSp);
+    if (repo.pushed_at) {
+      const dt = document.createElement('span');
+      dt.textContent = `Pushed ${repo.pushed_at.slice(0, 10)}`;
+      meta.appendChild(dt);
+    }
     info.appendChild(meta);
 
     const actions = document.createElement('div');
     actions.className = 'actions';
     const current = decisions.get(repo.full_name)?.action;
-    for (const act of ['keep', 'archive', 'explore', 'remove'] as TriageAction[]) {
+    for (const act of ACTIONS) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = `btn ${act}${current === act ? ' active' : ''}`;
       btn.textContent = act;
-      btn.addEventListener('click', () => {
-        if (decisions.get(repo.full_name)?.action === act) decisions.delete(repo.full_name);
-        else decisions.set(repo.full_name, { fullName: repo.full_name, mode: activeMode, action: act });
-        render();
-        void persistDraft(); // Eager save: host can close frame without teardown
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        toggleTag(repo.full_name, act);
       });
       actions.appendChild(btn);
+    }
+
+    if (activeMode === 'skills' && canMessage) {
+      const skillBtn = document.createElement('button');
+      skillBtn.type = 'button';
+      skillBtn.className = 'btn skill-btn';
+      skillBtn.textContent = 'Audit Skill';
+      skillBtn.addEventListener('click', async (ev) => {
+        ev.stopPropagation();
+        await app.sendMessage({
+          role: 'user',
+          content: [{ type: 'text', text: `Review ${repo.full_name} (${repo.html_url ?? ''}) using starred-repo-reviewer / skill-importer.` }]
+        });
+      });
+      actions.appendChild(skillBtn);
     }
 
     card.appendChild(info);
     card.appendChild(actions);
     container.appendChild(card);
-  }
+  });
 }
 
 function hydrateData(sc: any) {
   if (!sc) return;
   if (sc.mode === 'skills' || sc.mode === 'utility') activeMode = sc.mode;
   els.modeBtn().textContent = activeMode === 'utility' ? 'Mode: Personal Utility' : 'Mode: Skill Extraction';
+
+  if (Array.isArray(sc.savedDecisions)) {
+    decisions.clear();
+    for (const d of sc.savedDecisions) {
+      if (d?.fullName && ACTIONS.includes(d.action)) {
+        decisions.set(d.fullName, d);
+      }
+    }
+  }
 
   if (Array.isArray(sc.lists)) {
     allLists = sc.lists;
@@ -220,8 +315,8 @@ async function syncActiveView({ refresh = false } = {}) {
     setStatus(refresh ? 'Refreshing live GitHub stars…' : `Fetching list "${listName || 'all'}"…`);
     const requests: Promise<any>[] = [
       listName
-        ? app.callServerTool({ name: 'stars_get_list_items', arguments: { listName, first: 50, refresh } })
-        : app.callServerTool({ name: 'list_starred_repos', arguments: { page: 1, perPage: 50, refresh } })
+        ? app.callServerTool({ name: 'stars_get_list_items', arguments: { listName, first: 100, refresh } })
+        : app.callServerTool({ name: 'search_stars', arguments: { refresh } })
     ];
     if (refresh) {
       requests.push(app.callServerTool({ name: 'stars_list_collections', arguments: { refresh: true } }));
@@ -261,15 +356,38 @@ app.onhostcontextchanged = (ctx: any) => {
 async function init() {
   els.search().addEventListener('input', render);
   els.langFilter().addEventListener('change', render);
+  els.triageFilter().addEventListener('change', render);
+  els.sortSelect().addEventListener('change', render);
   els.saveBtn().addEventListener('click', () => void persistDraft());
   els.refreshBtn().addEventListener('click', () => void syncActiveView({ refresh: true }));
 
   els.modeBtn().addEventListener('click', () => {
     activeMode = activeMode === 'utility' ? 'skills' : 'utility';
     els.modeBtn().textContent = activeMode === 'utility' ? 'Mode: Personal Utility' : 'Mode: Skill Extraction';
+    render();
   });
 
   els.listFilter().addEventListener('change', () => void syncActiveView({ refresh: false }));
+
+  document.addEventListener('keydown', (ev) => {
+    const tag = (ev.target as HTMLElement)?.tagName;
+    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') {
+      if (ev.key === 'Escape') (ev.target as HTMLElement).blur();
+      return;
+    }
+    if (ev.key === '/') {
+      ev.preventDefault();
+      els.search().focus();
+    } else if (ev.key === 'j' && renderedRepos.length) {
+      selectedIndex = Math.min(renderedRepos.length - 1, selectedIndex + 1);
+      render();
+    } else if (ev.key === 'k' && renderedRepos.length) {
+      selectedIndex = Math.max(0, selectedIndex - 1);
+      render();
+    } else if (['1', '2', '3', '4'].includes(ev.key) && selectedIndex >= 0 && renderedRepos[selectedIndex]) {
+      toggleTag(renderedRepos[selectedIndex].full_name, ACTIONS[Number(ev.key) - 1]);
+    }
+  });
 
   setInterval(() => {
     if (lastSyncedAt > 0 && Date.now() - lastSyncedAt >= DAILY_MS) {
@@ -296,7 +414,9 @@ async function init() {
   applyThemeContext(app.getHostContext());
 
   const caps: any = app.getHostCapabilities() ?? {};
-  if (!caps.message) {
+  canOpenLinks = Boolean(caps.openLinks);
+  canMessage = Boolean(caps.message);
+  if (!canMessage) {
     els.sendSummaryBtn().hidden = true;
   }
 }

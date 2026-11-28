@@ -13,8 +13,30 @@ import path from 'node:path';
 const execFile = promisify(execFileCb);
 const CACHE_TTL_MS = 5 * 60 * 1000;
 const CACHE_MAX = 200;
+const DAY_MS = 24 * 60 * 60 * 1000;
 const REPO_SLUG_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const OWNER_RE = /^[A-Za-z0-9-]+$/;
+
+function isStaleDate(iso, thresholdDays = 730) {
+  if (!iso) return false;
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return false;
+  return (Date.now() - ts) / DAY_MS > thresholdDays;
+}
+
+function resolveContainedFile(rootDir, filename, allowedRe = /^[A-Za-z0-9_.-]+\.(md|json)$/) {
+  if (!rootDir) throw new Error('scratchRoot is required');
+  if (typeof filename !== 'string' || filename.includes('..') || path.isAbsolute(filename) || !allowedRe.test(filename)) {
+    throw new Error('Invalid draft filename: traversal or disallowed characters rejected');
+  }
+  fs.mkdirSync(rootDir, { recursive: true });
+  const realRoot = fs.realpathSync(rootDir);
+  const resolved = path.resolve(realRoot, filename);
+  if (resolved !== realRoot && !resolved.startsWith(realRoot + path.sep)) {
+    throw new Error('Path traversal rejected: escapes scratch directory');
+  }
+  return resolved;
+}
 
 /** Bounded in-memory LRU cache with TTL */
 class LRUCache {
@@ -159,15 +181,18 @@ export class GitHubStars {
     return json.data;
   }
 
-  async #runRest(apiPath) {
+  async #runRest(apiPath, { method = 'GET', body } = {}) {
     if (this.#token) {
       const res = await fetch(`https://api.github.com${apiPath}`, {
+        method,
         headers: {
           Authorization: `Bearer ${this.#token}`,
           Accept: 'application/vnd.github+json',
           'X-GitHub-Api-Version': '2022-11-28',
-          'User-Agent': 'antigravity-starforge-mcp'
-        }
+          'User-Agent': 'antigravity-starforge-mcp',
+          ...(body ? { 'Content-Type': 'application/json' } : {})
+        },
+        ...(body ? { body: JSON.stringify(body) } : {})
       });
       if (!res.ok) throw new Error(`GitHub API ${res.status}`);
       return res.json();
@@ -281,16 +306,40 @@ export class GitHubStars {
         stargazers_count: r.stargazers_count ?? 0,
         description: sanitizeText(r.description),
         html_url: r.html_url,
-        pushed_at: r.pushed_at ?? ''
+        pushed_at: r.pushed_at ?? '',
+        isArchived: Boolean(r.archived),
+        isStale: isStaleDate(r.pushed_at, 730)
       }));
       return { items, total: items.length, hasMore: items.length === perPage };
     });
   }
 
+  async listAllStarred({ maxPages = 5, perPage = 100, refresh = false } = {}) {
+    return this.#withCache(`starred:all:${maxPages}:${perPage}`, refresh, async () => {
+      if (this.#mock) {
+        const items = MOCK_REPOS.map((r) => ({
+          ...r,
+          isArchived: Boolean(r.isArchived),
+          isStale: isStaleDate(r.pushed_at, 730)
+        }));
+        return { items, total: items.length, pagesFetched: 1 };
+      }
+      const items = [];
+      let pagesFetched = 0;
+      for (let page = 1; page <= maxPages; page++) {
+        const res = await this.listStarred({ page, perPage, refresh });
+        pagesFetched++;
+        items.push(...res.items);
+        if (!res.hasMore) break;
+      }
+      return { items, total: items.length, pagesFetched };
+    });
+  }
+
   async search({ language, topic, query, refresh = false } = {}) {
     const { items: allItems } = this.#mock
-      ? { items: [...MOCK_REPOS] }
-      : await this.listStarred({ page: 1, perPage: 100, refresh });
+      ? { items: MOCK_REPOS.map((r) => ({ ...r, isArchived: Boolean(r.isArchived), isStale: isStaleDate(r.pushed_at, 730) })) }
+      : await this.listAllStarred({ maxPages: 5, perPage: 100, refresh });
     let filtered = allItems;
     if (language) {
       filtered = filtered.filter((r) => (r.language ?? '').toLowerCase() === language.toLowerCase());
@@ -393,40 +442,147 @@ export class GitHubStars {
       };
     });
   }
+
+  async assignStarList({ fullName, listNames = [], confirm = false } = {}) {
+    if (confirm !== true) {
+      throw new Error('Confirmation required: pass confirm=true to mutate GitHub star lists');
+    }
+    if (!fullName || !REPO_SLUG_RE.test(fullName) || fullName.includes('..')) {
+      throw new Error('Invalid repository slug: expected owner/repo');
+    }
+    if (!Array.isArray(listNames)) throw new Error('listNames must be an array');
+    const [owner, name] = fullName.split('/');
+
+    if (this.#mock) {
+      this.clearCache();
+      return { ok: true, mock: true, fullName, assignedLists: listNames };
+    }
+
+    const meta = await this.#runGraphql(`
+      query($owner: String!, $name: String!) {
+        repository(owner: $owner, name: $name) { id }
+        viewer { lists(first: 50) { nodes { id name } } }
+      }
+    `, { owner, name });
+
+    const itemId = meta?.repository?.id;
+    if (!itemId) throw new Error(`Repository not found: ${fullName}`);
+    const allNodes = meta?.viewer?.lists?.nodes ?? [];
+    const wanted = new Set(listNames.map((n) => String(n).trim().toLowerCase()));
+    const listIds = allNodes.filter((n) => wanted.has(n.name.toLowerCase())).map((n) => n.id);
+
+    await this.#runGraphql(`
+      mutation($itemId: ID!, $listIds: [ID!]!) {
+        updateUserListsForItem(input: { itemId: $itemId, listIds: $listIds }) {
+          lists { id name }
+        }
+      }
+    `, { itemId, listIds });
+
+    this.clearCache();
+    return { ok: true, fullName, assignedLists: listNames, matchedListIds: listIds };
+  }
+
+  async getDailyDelta({ dataRoot, refresh = false } = {}) {
+    const { items, total } = await this.listAllStarred({ refresh });
+    const staleRepos = items.filter((r) => r.isStale).map((r) => r.full_name);
+    let prevItems = [];
+    let snapshotFile = null;
+    if (dataRoot) {
+      snapshotFile = resolveContainedFile(dataRoot, 'stars-snapshot.json');
+      try {
+        const raw = await fsp.readFile(snapshotFile, 'utf8');
+        prevItems = JSON.parse(raw)?.items ?? [];
+      } catch {}
+    }
+    const delta = computeStarSnapshotDelta(prevItems, items);
+    const updatedAt = new Date().toISOString();
+    if (snapshotFile) {
+      await fsp.writeFile(snapshotFile, JSON.stringify({ updatedAt, total, items }, null, 2), 'utf8');
+    }
+    return {
+      totalStars: total,
+      previousTotal: prevItems.length,
+      delta,
+      staleRepos,
+      updatedAt
+    };
+  }
+}
+
+export function computeStarSnapshotDelta(prevItems = [], nextItems = []) {
+  const prevMap = new Map(prevItems.map((r) => [r.full_name, r]));
+  const nextMap = new Map(nextItems.map((r) => [r.full_name, r]));
+  const added = [];
+  const removed = [];
+  const starChanges = [];
+
+  for (const [slug, item] of nextMap) {
+    if (!prevMap.has(slug)) {
+      added.push(slug);
+    } else {
+      const prev = prevMap.get(slug);
+      if ((prev.stargazers_count ?? 0) !== (item.stargazers_count ?? 0)) {
+        starChanges.push({
+          full_name: slug,
+          from: prev.stargazers_count ?? 0,
+          to: item.stargazers_count ?? 0
+        });
+      }
+    }
+  }
+  for (const slug of prevMap.keys()) {
+    if (!nextMap.has(slug)) removed.push(slug);
+  }
+  const staleCount = nextItems.filter((r) => r.isStale || isStaleDate(r.pushed_at, 730)).length;
+  return { added, removed, starChanges, staleCount };
 }
 
 /**
- * Safely resolve and persist triage draft markdown strictly within scratchRoot.
+ * Safely resolve and persist triage draft markdown + JSON state strictly within scratchRoot.
  * Prevents path traversal (`..`), null bytes, and external symlinks.
  */
 export async function saveTriageDraft({ decisions = [], filename = 'triage-draft.md', scratchRoot }) {
-  if (!scratchRoot) throw new Error('scratchRoot is required');
   if (!Array.isArray(decisions)) throw new Error('decisions must be an array');
-  if (typeof filename !== 'string' || filename.includes('..') || path.isAbsolute(filename) || !/^[A-Za-z0-9_.-]+\.(md|json)$/.test(filename)) {
-    throw new Error('Invalid draft filename: traversal or disallowed characters rejected');
-  }
+  const resolved = resolveContainedFile(scratchRoot, filename);
+  const statePath = resolveContainedFile(scratchRoot, 'triage-state.json');
 
-  await fsp.mkdir(scratchRoot, { recursive: true });
-  const realRoot = fs.realpathSync(scratchRoot);
-  const resolved = path.resolve(realRoot, filename);
-  if (resolved !== realRoot && !resolved.startsWith(realRoot + path.sep)) {
-    throw new Error('Path traversal rejected: escapes scratch directory');
-  }
+  const counts = { keep: 0, explore: 0, archive: 0, remove: 0 };
+  const cleanDecisions = decisions.map((d) => {
+    const fullName = sanitizeText(d.fullName, 120);
+    const mode = sanitizeText(d.mode ?? 'utility', 40);
+    const action = sanitizeText(d.action, 40);
+    const note = sanitizeText(d.note ?? '', 200);
+    if (action in counts) counts[action]++;
+    return { fullName, mode, action, note };
+  });
 
+  const updatedAt = new Date().toISOString();
   const lines = [
     '# StarForge Triage Draft',
-    `Updated: ${new Date().toISOString()}`,
+    `Updated: ${updatedAt}`,
+    `Summary: keep=${counts.keep}, explore=${counts.explore}, archive=${counts.archive}, remove=${counts.remove}`,
     '',
     '| Repo | Mode | Action | Note |',
     '|---|---|---|---|',
-    ...decisions.map((d) => {
-      const repo = sanitizeText(d.fullName, 120);
-      const mode = sanitizeText(d.mode ?? 'utility', 40);
-      const act = sanitizeText(d.action, 40);
-      const note = sanitizeText(d.note ?? '', 200);
-      return `| ${repo} | ${mode} | ${act} | ${note} |`;
-    })
+    ...cleanDecisions.map((d) => `| ${d.fullName} | ${d.mode} | ${d.action} | ${d.note} |`)
   ];
   await fsp.writeFile(resolved, lines.join('\n') + '\n', 'utf8');
-  return { saved: decisions.length, file: resolved };
+  await fsp.writeFile(statePath, JSON.stringify({ updatedAt, decisions: cleanDecisions }, null, 2), 'utf8');
+  return { saved: cleanDecisions.length, file: resolved, counts };
+}
+
+export async function loadTriageDraft({ filename = 'triage-state.json', scratchRoot }) {
+  const resolved = resolveContainedFile(scratchRoot, filename);
+  try {
+    const raw = await fsp.readFile(resolved, 'utf8');
+    const parsed = JSON.parse(raw);
+    return {
+      updatedAt: parsed?.updatedAt ?? null,
+      decisions: Array.isArray(parsed?.decisions) ? parsed.decisions : []
+    };
+  } catch (err) {
+    if (err?.code === 'ENOENT') return { updatedAt: null, decisions: [] };
+    throw err;
+  }
 }

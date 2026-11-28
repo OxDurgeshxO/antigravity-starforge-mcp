@@ -86,10 +86,10 @@ describe('MCP Protocol & SEP-1865 live stdio verification', () => {
     client.notify('notifications/initialized', {});
   });
 
-  it('lists all 7 tools with expected metadata and app-only visibility', async () => {
+  it('lists all 9 tools with expected metadata and app-only visibility', async () => {
     const res = await client.request(2, 'tools/list', {});
     const tools = res.result?.tools ?? [];
-    assert.equal(tools.length, 7);
+    assert.equal(tools.length, 9);
 
     const openTool = tools.find((t) => t.name === 'open_stars_workbench');
     assert.ok(openTool, 'missing open_stars_workbench');
@@ -99,6 +99,12 @@ describe('MCP Protocol & SEP-1865 live stdio verification', () => {
     const saveTool = tools.find((t) => t.name === 'app_save_triage_draft');
     assert.ok(saveTool, 'missing app_save_triage_draft');
     assert.deepEqual(saveTool._meta?.ui?.visibility, ['app']);
+
+    const deltaTool = tools.find((t) => t.name === 'stars_daily_delta');
+    assert.ok(deltaTool, 'missing stars_daily_delta');
+
+    const assignTool = tools.find((t) => t.name === 'stars_assign_list');
+    assert.ok(assignTool, 'missing stars_assign_list');
   });
 
   it('lists and reads SEP-1865 ui://starforge/workbench.html HTML resource under 10 MiB', async () => {
@@ -137,12 +143,25 @@ describe('MCP Protocol & SEP-1865 live stdio verification', () => {
     assert.ok(uiRes.result?.structuredContent?.items?.length >= 1);
   });
 
-  it('rejects path traversal inside app_save_triage_draft and keeps stdout pure JSON', async () => {
+  it('rejects path traversal inside app_save_triage_draft, guards stars_assign_list, and keeps stdout pure JSON', async () => {
     const errRes = await client.request(8, 'tools/call', {
       name: 'app_save_triage_draft',
       arguments: { filename: '../../pwned.md', decisions: [] }
     });
     assert.equal(errRes.result?.isError, true);
+
+    const guardRes = await client.request(10, 'tools/call', {
+      name: 'stars_assign_list',
+      arguments: { fullName: 'github/github-mcp-server', listNames: ['skills'] }
+    });
+    assert.equal(guardRes.result?.isError, true);
+
+    const deltaRes = await client.request(11, 'tools/call', {
+      name: 'stars_daily_delta',
+      arguments: {}
+    });
+    assert.ok(deltaRes.result?.structuredContent?.totalStars >= 4);
+
     assert.equal(client.nonJsonLines.length, 0, `Non-JSON stdout detected: ${client.nonJsonLines.join(' | ')}`);
   });
 });

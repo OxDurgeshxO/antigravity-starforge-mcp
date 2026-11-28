@@ -11,7 +11,9 @@ import {
   GitHubStars,
   sanitizeText,
   scoreRepoReadiness,
-  saveTriageDraft
+  saveTriageDraft,
+  loadTriageDraft,
+  computeStarSnapshotDelta
 } from '../src/core/github-stars.mjs';
 
 describe('GitHubStars — GraphQL star lists & caching', () => {
@@ -70,6 +72,32 @@ describe('GitHubStars — GraphQL star lists & caching', () => {
     const afterClear = await gs.listCollections();
     assert.equal(apiCalls, 3);
     assert.equal(afterClear.lists[0].itemCount, 3);
+  });
+
+  it('paginates listAllStarred across multiple pages and guards assignStarList without confirm=true', async () => {
+    const gs = new GitHubStars({ _mock: true });
+    const all = await gs.listAllStarred();
+    assert.ok(all.items.length >= 4);
+    assert.equal(all.pagesFetched, 1);
+
+    await assert.rejects(
+      () => gs.assignStarList({ fullName: 'github/github-mcp-server', listNames: ['skills'] }),
+      /Confirmation required/i
+    );
+    const ok = await gs.assignStarList({ fullName: 'github/github-mcp-server', listNames: ['skills'], confirm: true });
+    assert.equal(ok.ok, true);
+
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'starforge-delta-'));
+    try {
+      const d1 = await gs.getDailyDelta({ dataRoot: tmp });
+      assert.equal(d1.previousTotal, 0);
+      assert.equal(d1.delta.added.length, d1.totalStars);
+      const d2 = await gs.getDailyDelta({ dataRoot: tmp });
+      assert.equal(d2.previousTotal, d1.totalStars);
+      assert.equal(d2.delta.added.length, 0);
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
   });
 });
 
@@ -167,6 +195,23 @@ describe('saveTriageDraft — workspace scratch containment', () => {
         () => saveTriageDraft({ decisions: [], filename: 'bad.sh', scratchRoot: tmp }),
         /traversal/i
       );
+
+      const loaded = await loadTriageDraft({ scratchRoot: tmp });
+      assert.equal(loaded.decisions.length, 1);
+      assert.equal(loaded.decisions[0].fullName, 'github/github-mcp-server');
+      assert.equal(loaded.decisions[0].action, 'keep');
+
+      const delta = computeStarSnapshotDelta(
+        [{ full_name: 'a/b', stargazers_count: 10, pushed_at: '2023-01-01T00:00:00Z' }],
+        [
+          { full_name: 'a/b', stargazers_count: 15, pushed_at: '2023-01-01T00:00:00Z' },
+          { full_name: 'c/d', stargazers_count: 20, pushed_at: '2026-11-28T00:00:00Z' }
+        ]
+      );
+      assert.deepEqual(delta.added, ['c/d']);
+      assert.deepEqual(delta.removed, []);
+      assert.equal(delta.starChanges.length, 1);
+      assert.equal(delta.staleCount, 1);
     } finally {
       await fs.rm(tmp, { recursive: true, force: true });
     }

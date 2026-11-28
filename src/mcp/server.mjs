@@ -10,7 +10,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { registerAppTool, registerAppResource, RESOURCE_MIME_TYPE } from '@modelcontextprotocol/ext-apps/server';
 import { z } from 'zod';
-import { GitHubStars, saveTriageDraft } from '../core/github-stars.mjs';
+import { GitHubStars, saveTriageDraft, loadTriageDraft } from '../core/github-stars.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BUNDLED_MODE = path.basename(__dirname) === 'dist';
@@ -44,8 +44,9 @@ export function createStarforgeServer(starsClient = new GitHubStars()) {
     {
       instructions: [
         'StarForge GitHub Stars & Portfolio Triage MCP server (`ui://starforge/workbench.html`).',
-        '- Read-only discovery tools: `stars_list_collections`, `stars_get_list_items`, `portfolio_audit_nonforks`, `list_starred_repos`, `search_stars`.',
-        '- Launch visual SEP-1865 workbench with `open_stars_workbench` (`{}` empty input supported).',
+        '- Read-only discovery tools: `stars_list_collections`, `stars_get_list_items`, `portfolio_audit_nonforks`, `list_starred_repos`, `search_stars`, `stars_daily_delta`.',
+        '- Guarded write tool (requires confirm=true): `stars_assign_list`.',
+        '- Launch visual SEP-1865 workbench with `open_stars_workbench` (`{}` empty input supported, restores saved triage tags).',
         '- App-only `app_save_triage_draft` is reserved for UI iframe calls and writes strictly inside `scratch/`.',
         '- Auth uses `GITHUB_TOKEN` env var or authenticated `gh`; set `STARFORGE_MOCK=1` for deterministic offline mock mode.'
       ].join('\n')
@@ -213,27 +214,66 @@ export function createStarforgeServer(starsClient = new GitHubStars()) {
     },
     async ({ listName, mode, refresh } = {}) => {
       const force = Boolean(refresh);
-      const [collections, starred] = await Promise.all([
+      const [collections, starred, saved] = await Promise.all([
         starsClient.listCollections({ refresh: force }),
         listName
-          ? starsClient.getListItems(listName, { first: 50, refresh: force })
-          : starsClient.listStarred({ page: 1, perPage: 50, refresh: force })
+          ? starsClient.getListItems(listName, { first: 100, refresh: force })
+          : starsClient.listAllStarred({ maxPages: 5, perPage: 100, refresh: force }),
+        loadTriageDraft({ scratchRoot: SCRATCH_DIR }).catch(() => ({ decisions: [] }))
       ]);
       const payload = {
         mode: mode ?? 'utility',
         activeList: listName ?? '',
         lists: collections.lists,
-        items: starred.items
+        items: starred.items,
+        savedDecisions: saved.decisions ?? []
       };
       return {
         content: [
           {
             type: 'text',
-            text: `Opened StarForge Workbench (${collections.totalLists} lists, ${starred.items.length} loaded repos).`
+            text: `Opened StarForge Workbench (${collections.totalLists} lists, ${starred.items.length} loaded repos, ${saved.decisions?.length ?? 0} saved tags).`
           }
         ],
         structuredContent: payload
       };
+    }
+  );
+
+  // 7. Daily snapshot delta tool
+  server.registerTool(
+    'stars_daily_delta',
+    {
+      title: 'StarForge Daily Delta',
+      description: 'Compare live GitHub stars against stored snapshot inside plugin data dir to report new/removed stars, star-count changes, and stale (>2y) repos.',
+      inputSchema: z.object({
+        refresh: z.boolean().optional()
+      }),
+      annotations: { readOnlyHint: true }
+    },
+    async ({ refresh } = {}) => {
+      const dataRoot = DATA_DIR ?? SCRATCH_DIR;
+      const data = await starsClient.getDailyDelta({ dataRoot, refresh: Boolean(refresh) });
+      return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }], structuredContent: data };
+    }
+  );
+
+  // 8. Confirmation-gated star list assignment
+  server.registerTool(
+    'stars_assign_list',
+    {
+      title: 'Assign Starred Repo to Lists',
+      description: 'Assign a starred repository to named GitHub Star Lists. Requires explicit confirm=true.',
+      inputSchema: z.object({
+        fullName: z.string().min(3),
+        listNames: z.array(z.string().min(1)),
+        confirm: z.boolean().optional()
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false }
+    },
+    async ({ fullName, listNames, confirm }) => {
+      const data = await starsClient.assignStarList({ fullName, listNames, confirm: Boolean(confirm) });
+      return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }], structuredContent: data };
     }
   );
 

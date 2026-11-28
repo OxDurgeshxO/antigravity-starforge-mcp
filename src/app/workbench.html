@@ -26,20 +26,29 @@
   input[type="text"], select, .mode-btn { background: var(--surface); border: 1px solid var(--border); color: var(--text); border-radius: 6px; padding: 6px 10px; font-size: 12px; }
   .mode-btn { cursor: pointer; }
   .mode-btn:disabled { opacity: 0.6; cursor: wait; }
-  input[type="text"] { flex: 1; min-width: 160px; }
-  .status { padding: 6px 16px; font-size: 11px; color: var(--muted); }
-  .repo-list { padding: 10px 16px 64px; display: flex; flex-direction: column; gap: 8px; }
+  input[type="text"] { flex: 1; min-width: 150px; }
+  .status { padding: 6px 16px; font-size: 11px; color: var(--muted); display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .repo-list { padding: 10px 16px 68px; display: flex; flex-direction: column; gap: 8px; }
   .repo-card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 10px 14px; display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
-  .repo-name { font-weight: 600; color: var(--accent); font-size: 13px; }
+  .repo-card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  .repo-info { flex: 1; min-width: 0; }
+  .title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+  .repo-name { font-weight: 600; color: var(--accent); font-size: 13px; background: none; border: none; padding: 0; cursor: pointer; font-family: inherit; text-align: left; }
+  .pill { border: 1px solid var(--border); border-radius: 999px; padding: 1px 6px; font-size: 10px; color: var(--muted); }
+  .pill.warn { border-color: var(--explore); color: var(--explore); }
+  .pill.danger { border-color: var(--archive); color: var(--archive); }
   .repo-desc { color: var(--muted); font-size: 12px; margin-top: 3px; }
-  .repo-meta { display: flex; gap: 10px; margin-top: 6px; font-size: 11px; color: var(--muted); }
-  .actions { display: flex; gap: 5px; flex-wrap: wrap; }
+  .repo-meta { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 6px; font-size: 11px; color: var(--muted); }
+  .actions { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }
   .btn { border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; cursor: pointer; font-size: 11px; background: transparent; color: var(--text); }
   .btn.keep.active { background: var(--keep); color: #0c1219; border-color: var(--keep); }
   .btn.archive.active { background: var(--archive); color: #fff; border-color: var(--archive); }
   .btn.explore.active { background: var(--explore); color: #0c1219; border-color: var(--explore); }
   .btn.remove.active { background: var(--remove); color: #0c1219; border-color: var(--remove); }
-  .save-bar { position: fixed; bottom: 0; left: 0; right: 0; background: var(--surface); border-top: 1px solid var(--border); padding: 8px 16px; display: flex; justify-content: flex-end; gap: 8px; }
+  .btn.skill-btn { border-color: var(--accent); color: var(--accent); }
+  .save-bar { position: fixed; bottom: 0; left: 0; right: 0; background: var(--surface); border-top: 1px solid var(--border); padding: 8px 16px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .hotkey-hint { font-size: 10px; color: var(--muted); }
+  .save-actions { display: flex; gap: 8px; }
   .save-btn { background: var(--accent); color: #0c1219; border: none; border-radius: 6px; padding: 6px 14px; font-weight: 600; cursor: pointer; font-size: 12px; }
   .loading { padding: 28px; text-align: center; color: var(--muted); }
 </style>
@@ -50,17 +59,33 @@
   <span class="badge" id="count">waiting</span>
 </header>
 <div class="toolbar">
-  <input type="text" id="search" placeholder="Filter repositories…">
-  <select id="list-filter"><option value="">All Star Lists</option></select>
-  <select id="lang-filter"><option value="">All Languages</option></select>
+  <input type="text" id="search" placeholder="Filter stars (/ to focus)…">
+  <select id="list-filter" aria-label="Filter by star list"><option value="">All Star Lists</option></select>
+  <select id="lang-filter" aria-label="Filter by language"><option value="">All Languages</option></select>
+  <select id="triage-filter" aria-label="Filter by triage status">
+    <option value="">All Status</option>
+    <option value="untriaged">Untriaged</option>
+    <option value="keep">Keep</option>
+    <option value="explore">Explore</option>
+    <option value="archive">Archive</option>
+    <option value="remove">Remove</option>
+  </select>
+  <select id="sort-select" aria-label="Sort repositories">
+    <option value="pushed">Sort: Recently Pushed</option>
+    <option value="stars">Sort: Most Stars</option>
+    <option value="name">Sort: Name</option>
+  </select>
   <button type="button" id="mode-toggle" class="mode-btn">Mode: Personal Utility</button>
   <button type="button" id="refresh-btn" class="mode-btn" title="Bypass 5-minute cache and sync live GitHub stars">Refresh</button>
 </div>
-<div class="status" id="status">Connecting to Antigravity MCP host…</div>
+<div class="status"><span id="status">Connecting to Antigravity MCP host…</span><span id="tag-summary"></span></div>
 <main class="repo-list" id="repo-list"><div class="loading">Awaiting tool result…</div></main>
 <div class="save-bar">
-  <button type="button" id="send-summary" class="btn">Send Summary to Chat</button>
-  <button type="button" id="save-draft" class="save-btn">Save Draft</button>
+  <span class="hotkey-hint">Keys: / search · j/k move · 1-4 tag</span>
+  <div class="save-actions">
+    <button type="button" id="send-summary" class="btn">Send Summary to Chat</button>
+    <button type="button" id="save-draft" class="save-btn">Save Draft</button>
+  </div>
 </div>
 <!-- WORKBENCH_BUNDLE -->
 </body>
