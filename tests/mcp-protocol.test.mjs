@@ -80,6 +80,7 @@ describe('MCP Protocol & SEP-1865 live stdio verification', () => {
       clientInfo: { name: 'starforge-test', version: '0.2.0' }
     });
     assert.equal(res.result?.serverInfo?.name, 'antigravity-starforge-mcp');
+    assert.ok(res.result?.instructions?.includes('open_stars_workbench'), 'InitializeResult.instructions missing');
     assert.ok(res.result?.capabilities?.resources, 'resources capability missing');
     assert.ok(res.result?.capabilities?.tools, 'tools capability missing');
     client.notify('notifications/initialized', {});

@@ -37082,10 +37082,21 @@ async function loadWorkbenchHtml() {
   return html;
 }
 function createStarforgeServer(starsClient = new GitHubStars()) {
-  const server = new McpServer({
-    name: "antigravity-starforge-mcp",
-    version: "0.2.0"
-  });
+  const server = new McpServer(
+    {
+      name: "antigravity-starforge-mcp",
+      version: "0.2.0"
+    },
+    {
+      instructions: [
+        "StarForge GitHub Stars & Portfolio Triage MCP server (`ui://starforge/workbench.html`).",
+        "- Read-only discovery tools: `stars_list_collections`, `stars_get_list_items`, `portfolio_audit_nonforks`, `list_starred_repos`, `search_stars`.",
+        "- Launch visual SEP-1865 workbench with `open_stars_workbench` (`{}` empty input supported).",
+        "- App-only `app_save_triage_draft` is reserved for UI iframe calls and writes strictly inside `scratch/`.",
+        "- Auth uses `GITHUB_TOKEN` env var or authenticated `gh`; set `STARFORGE_MOCK=1` for deterministic offline mock mode."
+      ].join("\n")
+    }
+  );
   G(
     server,
     "StarForge Workbench",
