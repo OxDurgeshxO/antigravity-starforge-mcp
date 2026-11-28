@@ -44,6 +44,33 @@ describe('GitHubStars — GraphQL star lists & caching', () => {
     assert.equal(s2.hits, s1.hits + 1);
     assert.equal(s2.misses, s1.misses);
   });
+
+  it('bypasses cache when refresh=true or after clearCache()', async () => {
+    let apiCalls = 0;
+    const gs = new GitHubStars({
+      _ghRunner: async () => {
+        apiCalls++;
+        return {
+          stdout: JSON.stringify({
+            data: { viewer: { lists: { nodes: [{ id: '1', name: 'skills', description: `call-${apiCalls}`, isPrivate: false, items: { totalCount: apiCalls } }] } } }
+          })
+        };
+      }
+    });
+    const first = await gs.listCollections();
+    const cached = await gs.listCollections();
+    assert.equal(apiCalls, 1);
+    assert.equal(cached.lists[0].itemCount, 1);
+
+    const refreshed = await gs.listCollections({ refresh: true });
+    assert.equal(apiCalls, 2);
+    assert.equal(refreshed.lists[0].itemCount, 2);
+
+    gs.clearCache();
+    const afterClear = await gs.listCollections();
+    assert.equal(apiCalls, 3);
+    assert.equal(afterClear.lists[0].itemCount, 3);
+  });
 });
 
 describe('GitHubStars — filtering, details & injection resilience', () => {

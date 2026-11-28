@@ -98,12 +98,14 @@ export function createStarforgeServer(starsClient = new GitHubStars()) {
     'stars_list_collections',
     {
       title: 'List GitHub Star Collections',
-      description: 'Return all GitHub starred repo lists and item counts (read-only GraphQL).',
-      inputSchema: z.object({}),
+      description: 'Return all GitHub starred repo lists and item counts (read-only GraphQL). Set refresh=true to bypass 5-min cache.',
+      inputSchema: z.object({
+        refresh: z.boolean().optional()
+      }),
       annotations: { readOnlyHint: true }
     },
-    async () => {
-      const data = await starsClient.listCollections();
+    async ({ refresh } = {}) => {
+      const data = await starsClient.listCollections({ refresh: Boolean(refresh) });
       return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }], structuredContent: data };
     }
   );
@@ -113,15 +115,16 @@ export function createStarforgeServer(starsClient = new GitHubStars()) {
     'stars_get_list_items',
     {
       title: 'Get Star List Items',
-      description: 'Return starred repositories inside a named GitHub star list.',
+      description: 'Return starred repositories inside a named GitHub star list. Set refresh=true to bypass 5-min cache.',
       inputSchema: z.object({
         listName: z.string().min(1),
-        first: z.number().int().min(1).max(100).optional()
+        first: z.number().int().min(1).max(100).optional(),
+        refresh: z.boolean().optional()
       }),
       annotations: { readOnlyHint: true }
     },
-    async ({ listName, first }) => {
-      const data = await starsClient.getListItems(listName, { first: first ?? 50 });
+    async ({ listName, first, refresh }) => {
+      const data = await starsClient.getListItems(listName, { first: first ?? 50, refresh: Boolean(refresh) });
       return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }], structuredContent: data };
     }
   );
@@ -131,14 +134,15 @@ export function createStarforgeServer(starsClient = new GitHubStars()) {
     'portfolio_audit_nonforks',
     {
       title: 'Audit Non-Fork Repositories',
-      description: 'Audit owned non-fork GitHub repositories for README, license, activity, and readiness score.',
+      description: 'Audit owned non-fork GitHub repositories for README, license, activity, and readiness score. Set refresh=true to bypass 5-min cache.',
       inputSchema: z.object({
-        owner: z.string().min(1).optional()
+        owner: z.string().min(1).optional(),
+        refresh: z.boolean().optional()
       }),
       annotations: { readOnlyHint: true }
     },
-    async ({ owner }) => {
-      const data = await starsClient.auditNonForks(owner ?? 'OxDurgeshxO');
+    async ({ owner, refresh } = {}) => {
+      const data = await starsClient.auditNonForks(owner ?? 'OxDurgeshxO', { refresh: Boolean(refresh) });
       return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }], structuredContent: data };
     }
   );
@@ -148,15 +152,16 @@ export function createStarforgeServer(starsClient = new GitHubStars()) {
     'list_starred_repos',
     {
       title: 'List Starred Repositories',
-      description: 'List GitHub starred repositories with pagination and LRU caching.',
+      description: 'List GitHub starred repositories with pagination and LRU caching. Set refresh=true to bypass 5-min cache.',
       inputSchema: z.object({
         page: z.number().int().min(1).optional(),
-        perPage: z.number().int().min(1).max(100).optional()
+        perPage: z.number().int().min(1).max(100).optional(),
+        refresh: z.boolean().optional()
       }),
       annotations: { readOnlyHint: true }
     },
-    async ({ page, perPage }) => {
-      const data = await starsClient.listStarred({ page: page ?? 1, perPage: perPage ?? 30 });
+    async ({ page, perPage, refresh } = {}) => {
+      const data = await starsClient.listStarred({ page: page ?? 1, perPage: perPage ?? 30, refresh: Boolean(refresh) });
       return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }], structuredContent: data };
     }
   );
@@ -166,16 +171,17 @@ export function createStarforgeServer(starsClient = new GitHubStars()) {
     'search_stars',
     {
       title: 'Search Starred Repositories',
-      description: 'Filter starred repositories by language, topic, or text query.',
+      description: 'Filter starred repositories by language, topic, or text query. Set refresh=true to bypass 5-min cache.',
       inputSchema: z.object({
         language: z.string().optional(),
         topic: z.string().optional(),
-        query: z.string().optional()
+        query: z.string().optional(),
+        refresh: z.boolean().optional()
       }),
       annotations: { readOnlyHint: true }
     },
-    async ({ language, topic, query }) => {
-      const data = await starsClient.search({ language, topic, query });
+    async ({ language, topic, query, refresh } = {}) => {
+      const data = await starsClient.search({ language, topic, query, refresh: Boolean(refresh) });
       return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }], structuredContent: data };
     }
   );
@@ -186,10 +192,11 @@ export function createStarforgeServer(starsClient = new GitHubStars()) {
     'open_stars_workbench',
     {
       title: 'StarForge',
-      description: 'Open interactive Stars Triage Workbench in Antigravity aux pane or sidebar.',
+      description: 'Open interactive Stars Triage Workbench in Antigravity aux pane or sidebar. Set refresh=true to bypass 5-min cache.',
       inputSchema: z.object({
         listName: z.string().optional(),
-        mode: z.enum(['utility', 'skills']).optional()
+        mode: z.enum(['utility', 'skills']).optional(),
+        refresh: z.boolean().optional()
       }),
       annotations: { readOnlyHint: true },
       _meta: {
@@ -204,10 +211,13 @@ export function createStarforgeServer(starsClient = new GitHubStars()) {
         }
       }
     },
-    async ({ listName, mode }) => {
+    async ({ listName, mode, refresh } = {}) => {
+      const force = Boolean(refresh);
       const [collections, starred] = await Promise.all([
-        starsClient.listCollections(),
-        starsClient.listStarred({ page: 1, perPage: 50 })
+        starsClient.listCollections({ refresh: force }),
+        listName
+          ? starsClient.getListItems(listName, { first: 50, refresh: force })
+          : starsClient.listStarred({ page: 1, perPage: 50, refresh: force })
       ]);
       const payload = {
         mode: mode ?? 'utility',

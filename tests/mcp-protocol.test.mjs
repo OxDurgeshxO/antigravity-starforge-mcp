@@ -117,17 +117,22 @@ describe('MCP Protocol & SEP-1865 live stdio verification', () => {
     assert.ok(m, 'script tag missing');
     const vm = await import('node:vm');
     assert.doesNotThrow(() => new vm.Script(m[1]), 'bundled workbench JS has syntax error');
+    assert.ok(item.text.includes('id="refresh-btn"'), 'Refresh button missing in workbench HTML');
+    assert.ok(item.text.includes('visibilitychange'), 'Daily auto-refresh visibility handler missing');
     assert.ok(Buffer.byteLength(item.text, 'utf8') < 10 * 1024 * 1024);
   });
 
-  it('calls stars_list_collections, portfolio_audit_nonforks, and open_stars_workbench with {}', async () => {
+  it('calls stars_list_collections, portfolio_audit_nonforks, and open_stars_workbench with {} and refresh=true', async () => {
     const colRes = await client.request(5, 'tools/call', { name: 'stars_list_collections', arguments: {} });
     assert.equal(colRes.result?.structuredContent?.totalLists, 3);
+
+    const colRefresh = await client.request(9, 'tools/call', { name: 'stars_list_collections', arguments: { refresh: true } });
+    assert.equal(colRefresh.result?.structuredContent?.totalLists, 3);
 
     const auditRes = await client.request(6, 'tools/call', { name: 'portfolio_audit_nonforks', arguments: {} });
     assert.equal(auditRes.result?.structuredContent?.nonForkCount, 3);
 
-    const uiRes = await client.request(7, 'tools/call', { name: 'open_stars_workbench', arguments: {} });
+    const uiRes = await client.request(7, 'tools/call', { name: 'open_stars_workbench', arguments: { refresh: true } });
     assert.ok(uiRes.result?.structuredContent?.lists?.length >= 1);
     assert.ok(uiRes.result?.structuredContent?.items?.length >= 1);
   });

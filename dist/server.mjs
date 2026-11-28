@@ -36713,6 +36713,9 @@ var LRUCache = class {
     }
     this.#map.set(key, { value, expiresAt: Date.now() + ttl });
   }
+  clear() {
+    this.#map.clear();
+  }
   stats() {
     return { hits: this.#hits, misses: this.#misses, size: this.#map.size };
   }
@@ -36764,6 +36767,18 @@ var GitHubStars = class {
   cacheStats() {
     return this.#cache.stats();
   }
+  clearCache() {
+    this.#cache.clear();
+  }
+  async #withCache(key, refresh, loader) {
+    if (!refresh) {
+      const cached2 = this.#cache.get(key);
+      if (cached2 !== void 0) return cached2;
+    }
+    const value = await loader();
+    this.#cache.set(key, value);
+    return value;
+  }
   async #runGraphql(query, variables = {}) {
     if (this.#token) {
       const res = await fetch("https://api.github.com/graphql", {
@@ -36806,129 +36821,114 @@ var GitHubStars = class {
     const { stdout } = await this.#ghRunner(["api", apiPath]);
     return JSON.parse(stdout);
   }
-  async listCollections() {
-    const key = "collections:all";
-    const cached2 = this.#cache.get(key);
-    if (cached2) return cached2;
-    if (this.#mock) {
-      const result2 = {
-        lists: MOCK_LISTS.map(({ id, name, description, isPrivate, itemCount }) => ({
-          id,
-          name,
-          description: sanitizeText(description),
-          isPrivate,
-          itemCount
-        })),
-        totalLists: MOCK_LISTS.length
-      };
-      this.#cache.set(key, result2);
-      return result2;
-    }
-    const data = await this.#runGraphql(`
-      query {
-        viewer {
-          lists(first: 50) {
-            nodes { id name description isPrivate items { totalCount } }
+  async listCollections({ refresh = false } = {}) {
+    return this.#withCache("collections:all", refresh, async () => {
+      if (this.#mock) {
+        return {
+          lists: MOCK_LISTS.map(({ id, name, description, isPrivate, itemCount }) => ({
+            id,
+            name,
+            description: sanitizeText(description),
+            isPrivate,
+            itemCount
+          })),
+          totalLists: MOCK_LISTS.length
+        };
+      }
+      const data = await this.#runGraphql(`
+        query {
+          viewer {
+            lists(first: 50) {
+              nodes { id name description isPrivate items { totalCount } }
+            }
           }
         }
-      }
-    `);
-    const nodes = data?.viewer?.lists?.nodes ?? [];
-    const lists = nodes.map((n) => ({
-      id: n.id,
-      name: sanitizeText(n.name, 100),
-      description: sanitizeText(n.description),
-      isPrivate: Boolean(n.isPrivate),
-      itemCount: n.items?.totalCount ?? 0
-    }));
-    const result = { lists, totalLists: lists.length };
-    this.#cache.set(key, result);
-    return result;
+      `);
+      const nodes = data?.viewer?.lists?.nodes ?? [];
+      const lists = nodes.map((n) => ({
+        id: n.id,
+        name: sanitizeText(n.name, 100),
+        description: sanitizeText(n.description),
+        isPrivate: Boolean(n.isPrivate),
+        itemCount: n.items?.totalCount ?? 0
+      }));
+      return { lists, totalLists: lists.length };
+    });
   }
-  async getListItems(listName, { first = 50 } = {}) {
+  async getListItems(listName, { first = 50, refresh = false } = {}) {
     if (!listName || typeof listName !== "string") throw new Error("listName is required");
     const cleanName = listName.trim();
-    const key = `list-items:${cleanName}:${first}`;
-    const cached2 = this.#cache.get(key);
-    if (cached2) return cached2;
-    if (this.#mock) {
-      const found = MOCK_LISTS.find((l) => l.name.toLowerCase() === cleanName.toLowerCase());
-      const items2 = (found?.items ?? []).slice(0, first).map((r) => ({
-        ...r,
-        description: sanitizeText(r.description)
-      }));
-      const result2 = { listName: cleanName, items: items2, total: items2.length };
-      this.#cache.set(key, result2);
-      return result2;
-    }
-    const data = await this.#runGraphql(`
-      query($first: Int!) {
-        viewer {
-          lists(first: 50) {
-            nodes {
-              name
-              items(first: $first) {
-                nodes {
-                  ... on Repository {
-                    nameWithOwner
-                    description
-                    url
-                    stargazerCount
-                    pushedAt
-                    primaryLanguage { name }
-                    repositoryTopics(first: 8) { nodes { topic { name } } }
+    return this.#withCache(`list-items:${cleanName}:${first}`, refresh, async () => {
+      if (this.#mock) {
+        const found = MOCK_LISTS.find((l) => l.name.toLowerCase() === cleanName.toLowerCase());
+        const items2 = (found?.items ?? []).slice(0, first).map((r) => ({
+          ...r,
+          description: sanitizeText(r.description)
+        }));
+        return { listName: cleanName, items: items2, total: items2.length };
+      }
+      const data = await this.#runGraphql(`
+        query($first: Int!) {
+          viewer {
+            lists(first: 50) {
+              nodes {
+                name
+                items(first: $first) {
+                  nodes {
+                    ... on Repository {
+                      nameWithOwner
+                      description
+                      url
+                      stargazerCount
+                      pushedAt
+                      primaryLanguage { name }
+                      repositoryTopics(first: 8) { nodes { topic { name } } }
+                    }
                   }
                 }
               }
             }
           }
         }
+      `, { first });
+      const target = (data?.viewer?.lists?.nodes ?? []).find(
+        (n) => n.name?.toLowerCase() === cleanName.toLowerCase()
+      );
+      const items = (target?.items?.nodes ?? []).filter((r) => r?.nameWithOwner).map((r) => ({
+        full_name: r.nameWithOwner,
+        description: sanitizeText(r.description),
+        html_url: r.url,
+        stargazers_count: r.stargazerCount ?? 0,
+        pushed_at: r.pushedAt ?? "",
+        language: r.primaryLanguage?.name ?? null,
+        topics: (r.repositoryTopics?.nodes ?? []).map((t) => t.topic?.name).filter(Boolean)
+      }));
+      return { listName: cleanName, items, total: items.length };
+    });
+  }
+  async listStarred({ page = 1, perPage = 30, refresh = false } = {}) {
+    return this.#withCache(`starred:${page}:${perPage}`, refresh, async () => {
+      if (this.#mock) {
+        const start = (page - 1) * perPage;
+        const items2 = MOCK_REPOS.slice(start, start + perPage);
+        return { items: items2, total: MOCK_REPOS.length, hasMore: start + perPage < MOCK_REPOS.length };
       }
-    `, { first });
-    const target = (data?.viewer?.lists?.nodes ?? []).find(
-      (n) => n.name?.toLowerCase() === cleanName.toLowerCase()
-    );
-    const items = (target?.items?.nodes ?? []).filter((r) => r?.nameWithOwner).map((r) => ({
-      full_name: r.nameWithOwner,
-      description: sanitizeText(r.description),
-      html_url: r.url,
-      stargazers_count: r.stargazerCount ?? 0,
-      pushed_at: r.pushedAt ?? "",
-      language: r.primaryLanguage?.name ?? null,
-      topics: (r.repositoryTopics?.nodes ?? []).map((t) => t.topic?.name).filter(Boolean)
-    }));
-    const result = { listName: cleanName, items, total: items.length };
-    this.#cache.set(key, result);
-    return result;
+      const raw = await this.#runRest(`/user/starred?page=${page}&per_page=${perPage}`);
+      const items = raw.map((r) => ({
+        id: r.id,
+        full_name: r.full_name,
+        language: r.language ?? null,
+        topics: Array.isArray(r.topics) ? r.topics : [],
+        stargazers_count: r.stargazers_count ?? 0,
+        description: sanitizeText(r.description),
+        html_url: r.html_url,
+        pushed_at: r.pushed_at ?? ""
+      }));
+      return { items, total: items.length, hasMore: items.length === perPage };
+    });
   }
-  async listStarred({ page = 1, perPage = 30 } = {}) {
-    const key = `starred:${page}:${perPage}`;
-    const cached2 = this.#cache.get(key);
-    if (cached2) return cached2;
-    if (this.#mock) {
-      const start = (page - 1) * perPage;
-      const items2 = MOCK_REPOS.slice(start, start + perPage);
-      const result2 = { items: items2, total: MOCK_REPOS.length, hasMore: start + perPage < MOCK_REPOS.length };
-      this.#cache.set(key, result2);
-      return result2;
-    }
-    const raw = await this.#runRest(`/user/starred?page=${page}&per_page=${perPage}`);
-    const items = raw.map((r) => ({
-      id: r.id,
-      full_name: r.full_name,
-      language: r.language ?? null,
-      topics: Array.isArray(r.topics) ? r.topics : [],
-      stargazers_count: r.stargazers_count ?? 0,
-      description: sanitizeText(r.description),
-      html_url: r.html_url,
-      pushed_at: r.pushed_at ?? ""
-    }));
-    const result = { items, total: items.length, hasMore: items.length === perPage };
-    this.#cache.set(key, result);
-    return result;
-  }
-  async search({ language, topic, query } = {}) {
-    const { items: allItems } = this.#mock ? { items: [...MOCK_REPOS] } : await this.listStarred({ page: 1, perPage: 100 });
+  async search({ language, topic, query, refresh = false } = {}) {
+    const { items: allItems } = this.#mock ? { items: [...MOCK_REPOS] } : await this.listStarred({ page: 1, perPage: 100, refresh });
     let filtered = allItems;
     if (language) {
       filtered = filtered.filter((r) => (r.language ?? "").toLowerCase() === language.toLowerCase());
@@ -36944,91 +36944,83 @@ var GitHubStars = class {
     }
     return { items: filtered, total: filtered.length };
   }
-  async getDetails(fullName) {
+  async getDetails(fullName, { refresh = false } = {}) {
     if (!fullName || !REPO_SLUG_RE.test(fullName) || fullName.includes("..")) {
       throw new Error("Invalid repository slug: expected owner/repo");
     }
-    const key = `detail:${fullName}`;
-    const cached2 = this.#cache.get(key);
-    if (cached2) return cached2;
-    if (this.#mock) {
-      const repo2 = MOCK_REPOS.find((r2) => r2.full_name === fullName) ?? {
-        ...MOCK_REPOS[0],
-        full_name: fullName
+    return this.#withCache(`detail:${fullName}`, refresh, async () => {
+      if (this.#mock) {
+        return MOCK_REPOS.find((r2) => r2.full_name === fullName) ?? {
+          ...MOCK_REPOS[0],
+          full_name: fullName
+        };
+      }
+      const r = await this.#runRest(`/repos/${fullName}`);
+      return {
+        id: r.id,
+        full_name: r.full_name,
+        description: sanitizeText(r.description),
+        language: r.language ?? null,
+        topics: Array.isArray(r.topics) ? r.topics : [],
+        stargazers_count: r.stargazers_count ?? 0,
+        html_url: r.html_url,
+        pushed_at: r.pushed_at ?? ""
       };
-      this.#cache.set(key, repo2);
-      return repo2;
-    }
-    const r = await this.#runRest(`/repos/${fullName}`);
-    const repo = {
-      id: r.id,
-      full_name: r.full_name,
-      description: sanitizeText(r.description),
-      language: r.language ?? null,
-      topics: Array.isArray(r.topics) ? r.topics : [],
-      stargazers_count: r.stargazers_count ?? 0,
-      html_url: r.html_url,
-      pushed_at: r.pushed_at ?? ""
-    };
-    this.#cache.set(key, repo);
-    return repo;
+    });
   }
-  async auditNonForks(owner = "OxDurgeshxO") {
+  async auditNonForks(owner = "OxDurgeshxO", { refresh = false } = {}) {
     if (!OWNER_RE.test(owner)) throw new Error("Invalid GitHub owner handle");
-    const key = `audit:${owner}`;
-    const cached2 = this.#cache.get(key);
-    if (cached2) return cached2;
-    let repos;
-    if (this.#mock) {
-      repos = MOCK_OWNED_REPOS;
-    } else {
-      const data = await this.#runGraphql(`
-        query($owner: String!) {
-          user(login: $owner) {
-            repositories(first: 40, orderBy: { field: PUSHED_AT, direction: DESC }) {
-              nodes {
-                name isPrivate isArchived isFork stargazerCount description pushedAt
-                primaryLanguage { name }
-                licenseInfo { spdxId }
-                readme: object(expression: "HEAD:README.md") { ... on Blob { byteSize } }
+    return this.#withCache(`audit:${owner}`, refresh, async () => {
+      let repos;
+      if (this.#mock) {
+        repos = MOCK_OWNED_REPOS;
+      } else {
+        const data = await this.#runGraphql(`
+          query($owner: String!) {
+            user(login: $owner) {
+              repositories(first: 40, orderBy: { field: PUSHED_AT, direction: DESC }) {
+                nodes {
+                  name isPrivate isArchived isFork stargazerCount description pushedAt
+                  primaryLanguage { name }
+                  licenseInfo { spdxId }
+                  readme: object(expression: "HEAD:README.md") { ... on Blob { byteSize } }
+                }
               }
             }
           }
-        }
-      `, { owner });
-      repos = (data?.user?.repositories?.nodes ?? []).map((r) => ({
+        `, { owner });
+        repos = (data?.user?.repositories?.nodes ?? []).map((r) => ({
+          name: r.name,
+          isPrivate: Boolean(r.isPrivate),
+          isArchived: Boolean(r.isArchived),
+          isFork: Boolean(r.isFork),
+          stargazers_count: r.stargazerCount ?? 0,
+          description: sanitizeText(r.description),
+          primaryLanguage: r.primaryLanguage,
+          licenseInfo: r.licenseInfo,
+          pushedAt: r.pushedAt,
+          hasReadme: Boolean(r.readme?.byteSize > 0)
+        }));
+      }
+      const nonForks = repos.filter((r) => !r.isFork).map((r) => ({
         name: r.name,
-        isPrivate: Boolean(r.isPrivate),
-        isArchived: Boolean(r.isArchived),
-        isFork: Boolean(r.isFork),
-        stargazers_count: r.stargazerCount ?? 0,
-        description: sanitizeText(r.description),
-        primaryLanguage: r.primaryLanguage,
-        licenseInfo: r.licenseInfo,
+        isPrivate: r.isPrivate,
+        isArchived: r.isArchived,
+        language: r.primaryLanguage?.name ?? null,
+        license: r.licenseInfo?.spdxId ?? null,
+        hasReadme: Boolean(r.hasReadme),
+        stargazers_count: r.stargazers_count ?? 0,
         pushedAt: r.pushedAt,
-        hasReadme: Boolean(r.readme?.byteSize > 0)
+        readinessScore: scoreRepoReadiness(r)
       }));
-    }
-    const nonForks = repos.filter((r) => !r.isFork).map((r) => ({
-      name: r.name,
-      isPrivate: r.isPrivate,
-      isArchived: r.isArchived,
-      language: r.primaryLanguage?.name ?? null,
-      license: r.licenseInfo?.spdxId ?? null,
-      hasReadme: Boolean(r.hasReadme),
-      stargazers_count: r.stargazers_count ?? 0,
-      pushedAt: r.pushedAt,
-      readinessScore: scoreRepoReadiness(r)
-    }));
-    const result = {
-      owner,
-      totalOwned: repos.length,
-      nonForkCount: nonForks.length,
-      activeCount: nonForks.filter((r) => !r.isArchived).length,
-      repos: nonForks
-    };
-    this.#cache.set(key, result);
-    return result;
+      return {
+        owner,
+        totalOwned: repos.length,
+        nonForkCount: nonForks.length,
+        activeCount: nonForks.filter((r) => !r.isArchived).length,
+        repos: nonForks
+      };
+    });
   }
 };
 async function saveTriageDraft({ decisions = [], filename = "triage-draft.md", scratchRoot }) {
@@ -37140,12 +37132,14 @@ function createStarforgeServer(starsClient = new GitHubStars()) {
     "stars_list_collections",
     {
       title: "List GitHub Star Collections",
-      description: "Return all GitHub starred repo lists and item counts (read-only GraphQL).",
-      inputSchema: external_exports.object({}),
+      description: "Return all GitHub starred repo lists and item counts (read-only GraphQL). Set refresh=true to bypass 5-min cache.",
+      inputSchema: external_exports.object({
+        refresh: external_exports.boolean().optional()
+      }),
       annotations: { readOnlyHint: true }
     },
-    async () => {
-      const data = await starsClient.listCollections();
+    async ({ refresh } = {}) => {
+      const data = await starsClient.listCollections({ refresh: Boolean(refresh) });
       return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }], structuredContent: data };
     }
   );
@@ -37153,15 +37147,16 @@ function createStarforgeServer(starsClient = new GitHubStars()) {
     "stars_get_list_items",
     {
       title: "Get Star List Items",
-      description: "Return starred repositories inside a named GitHub star list.",
+      description: "Return starred repositories inside a named GitHub star list. Set refresh=true to bypass 5-min cache.",
       inputSchema: external_exports.object({
         listName: external_exports.string().min(1),
-        first: external_exports.number().int().min(1).max(100).optional()
+        first: external_exports.number().int().min(1).max(100).optional(),
+        refresh: external_exports.boolean().optional()
       }),
       annotations: { readOnlyHint: true }
     },
-    async ({ listName, first }) => {
-      const data = await starsClient.getListItems(listName, { first: first ?? 50 });
+    async ({ listName, first, refresh }) => {
+      const data = await starsClient.getListItems(listName, { first: first ?? 50, refresh: Boolean(refresh) });
       return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }], structuredContent: data };
     }
   );
@@ -37169,14 +37164,15 @@ function createStarforgeServer(starsClient = new GitHubStars()) {
     "portfolio_audit_nonforks",
     {
       title: "Audit Non-Fork Repositories",
-      description: "Audit owned non-fork GitHub repositories for README, license, activity, and readiness score.",
+      description: "Audit owned non-fork GitHub repositories for README, license, activity, and readiness score. Set refresh=true to bypass 5-min cache.",
       inputSchema: external_exports.object({
-        owner: external_exports.string().min(1).optional()
+        owner: external_exports.string().min(1).optional(),
+        refresh: external_exports.boolean().optional()
       }),
       annotations: { readOnlyHint: true }
     },
-    async ({ owner }) => {
-      const data = await starsClient.auditNonForks(owner ?? "OxDurgeshxO");
+    async ({ owner, refresh } = {}) => {
+      const data = await starsClient.auditNonForks(owner ?? "OxDurgeshxO", { refresh: Boolean(refresh) });
       return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }], structuredContent: data };
     }
   );
@@ -37184,15 +37180,16 @@ function createStarforgeServer(starsClient = new GitHubStars()) {
     "list_starred_repos",
     {
       title: "List Starred Repositories",
-      description: "List GitHub starred repositories with pagination and LRU caching.",
+      description: "List GitHub starred repositories with pagination and LRU caching. Set refresh=true to bypass 5-min cache.",
       inputSchema: external_exports.object({
         page: external_exports.number().int().min(1).optional(),
-        perPage: external_exports.number().int().min(1).max(100).optional()
+        perPage: external_exports.number().int().min(1).max(100).optional(),
+        refresh: external_exports.boolean().optional()
       }),
       annotations: { readOnlyHint: true }
     },
-    async ({ page, perPage }) => {
-      const data = await starsClient.listStarred({ page: page ?? 1, perPage: perPage ?? 30 });
+    async ({ page, perPage, refresh } = {}) => {
+      const data = await starsClient.listStarred({ page: page ?? 1, perPage: perPage ?? 30, refresh: Boolean(refresh) });
       return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }], structuredContent: data };
     }
   );
@@ -37200,16 +37197,17 @@ function createStarforgeServer(starsClient = new GitHubStars()) {
     "search_stars",
     {
       title: "Search Starred Repositories",
-      description: "Filter starred repositories by language, topic, or text query.",
+      description: "Filter starred repositories by language, topic, or text query. Set refresh=true to bypass 5-min cache.",
       inputSchema: external_exports.object({
         language: external_exports.string().optional(),
         topic: external_exports.string().optional(),
-        query: external_exports.string().optional()
+        query: external_exports.string().optional(),
+        refresh: external_exports.boolean().optional()
       }),
       annotations: { readOnlyHint: true }
     },
-    async ({ language, topic, query }) => {
-      const data = await starsClient.search({ language, topic, query });
+    async ({ language, topic, query, refresh } = {}) => {
+      const data = await starsClient.search({ language, topic, query, refresh: Boolean(refresh) });
       return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }], structuredContent: data };
     }
   );
@@ -37218,10 +37216,11 @@ function createStarforgeServer(starsClient = new GitHubStars()) {
     "open_stars_workbench",
     {
       title: "StarForge",
-      description: "Open interactive Stars Triage Workbench in Antigravity aux pane or sidebar.",
+      description: "Open interactive Stars Triage Workbench in Antigravity aux pane or sidebar. Set refresh=true to bypass 5-min cache.",
       inputSchema: external_exports.object({
         listName: external_exports.string().optional(),
-        mode: external_exports.enum(["utility", "skills"]).optional()
+        mode: external_exports.enum(["utility", "skills"]).optional(),
+        refresh: external_exports.boolean().optional()
       }),
       annotations: { readOnlyHint: true },
       _meta: {
@@ -37236,10 +37235,11 @@ function createStarforgeServer(starsClient = new GitHubStars()) {
         }
       }
     },
-    async ({ listName, mode }) => {
+    async ({ listName, mode, refresh } = {}) => {
+      const force = Boolean(refresh);
       const [collections, starred] = await Promise.all([
-        starsClient.listCollections(),
-        starsClient.listStarred({ page: 1, perPage: 50 })
+        starsClient.listCollections({ refresh: force }),
+        listName ? starsClient.getListItems(listName, { first: 50, refresh: force }) : starsClient.listStarred({ page: 1, perPage: 50, refresh: force })
       ]);
       const payload = {
         mode: mode ?? "utility",

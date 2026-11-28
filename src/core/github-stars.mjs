@@ -51,6 +51,10 @@ class LRUCache {
     this.#map.set(key, { value, expiresAt: Date.now() + ttl });
   }
 
+  clear() {
+    this.#map.clear();
+  }
+
   stats() {
     return { hits: this.#hits, misses: this.#misses, size: this.#map.size };
   }
@@ -113,6 +117,20 @@ export class GitHubStars {
     return this.#cache.stats();
   }
 
+  clearCache() {
+    this.#cache.clear();
+  }
+
+  async #withCache(key, refresh, loader) {
+    if (!refresh) {
+      const cached = this.#cache.get(key);
+      if (cached !== undefined) return cached;
+    }
+    const value = await loader();
+    this.#cache.set(key, value);
+    return value;
+  }
+
   async #runGraphql(query, variables = {}) {
     if (this.#token) {
       const res = await fetch('https://api.github.com/graphql', {
@@ -158,139 +176,121 @@ export class GitHubStars {
     return JSON.parse(stdout);
   }
 
-  async listCollections() {
-    const key = 'collections:all';
-    const cached = this.#cache.get(key);
-    if (cached) return cached;
+  async listCollections({ refresh = false } = {}) {
+    return this.#withCache('collections:all', refresh, async () => {
+      if (this.#mock) {
+        return {
+          lists: MOCK_LISTS.map(({ id, name, description, isPrivate, itemCount }) => ({
+            id, name, description: sanitizeText(description), isPrivate, itemCount
+          })),
+          totalLists: MOCK_LISTS.length
+        };
+      }
 
-    if (this.#mock) {
-      const result = {
-        lists: MOCK_LISTS.map(({ id, name, description, isPrivate, itemCount }) => ({
-          id, name, description: sanitizeText(description), isPrivate, itemCount
-        })),
-        totalLists: MOCK_LISTS.length
-      };
-      this.#cache.set(key, result);
-      return result;
-    }
-
-    const data = await this.#runGraphql(`
-      query {
-        viewer {
-          lists(first: 50) {
-            nodes { id name description isPrivate items { totalCount } }
+      const data = await this.#runGraphql(`
+        query {
+          viewer {
+            lists(first: 50) {
+              nodes { id name description isPrivate items { totalCount } }
+            }
           }
         }
-      }
-    `);
-    const nodes = data?.viewer?.lists?.nodes ?? [];
-    const lists = nodes.map((n) => ({
-      id: n.id,
-      name: sanitizeText(n.name, 100),
-      description: sanitizeText(n.description),
-      isPrivate: Boolean(n.isPrivate),
-      itemCount: n.items?.totalCount ?? 0
-    }));
-    const result = { lists, totalLists: lists.length };
-    this.#cache.set(key, result);
-    return result;
+      `);
+      const nodes = data?.viewer?.lists?.nodes ?? [];
+      const lists = nodes.map((n) => ({
+        id: n.id,
+        name: sanitizeText(n.name, 100),
+        description: sanitizeText(n.description),
+        isPrivate: Boolean(n.isPrivate),
+        itemCount: n.items?.totalCount ?? 0
+      }));
+      return { lists, totalLists: lists.length };
+    });
   }
 
-  async getListItems(listName, { first = 50 } = {}) {
+  async getListItems(listName, { first = 50, refresh = false } = {}) {
     if (!listName || typeof listName !== 'string') throw new Error('listName is required');
     const cleanName = listName.trim();
-    const key = `list-items:${cleanName}:${first}`;
-    const cached = this.#cache.get(key);
-    if (cached) return cached;
+    return this.#withCache(`list-items:${cleanName}:${first}`, refresh, async () => {
+      if (this.#mock) {
+        const found = MOCK_LISTS.find((l) => l.name.toLowerCase() === cleanName.toLowerCase());
+        const items = (found?.items ?? []).slice(0, first).map((r) => ({
+          ...r,
+          description: sanitizeText(r.description)
+        }));
+        return { listName: cleanName, items, total: items.length };
+      }
 
-    if (this.#mock) {
-      const found = MOCK_LISTS.find((l) => l.name.toLowerCase() === cleanName.toLowerCase());
-      const items = (found?.items ?? []).slice(0, first).map((r) => ({
-        ...r,
-        description: sanitizeText(r.description)
-      }));
-      const result = { listName: cleanName, items, total: items.length };
-      this.#cache.set(key, result);
-      return result;
-    }
-
-    const data = await this.#runGraphql(`
-      query($first: Int!) {
-        viewer {
-          lists(first: 50) {
-            nodes {
-              name
-              items(first: $first) {
-                nodes {
-                  ... on Repository {
-                    nameWithOwner
-                    description
-                    url
-                    stargazerCount
-                    pushedAt
-                    primaryLanguage { name }
-                    repositoryTopics(first: 8) { nodes { topic { name } } }
+      const data = await this.#runGraphql(`
+        query($first: Int!) {
+          viewer {
+            lists(first: 50) {
+              nodes {
+                name
+                items(first: $first) {
+                  nodes {
+                    ... on Repository {
+                      nameWithOwner
+                      description
+                      url
+                      stargazerCount
+                      pushedAt
+                      primaryLanguage { name }
+                      repositoryTopics(first: 8) { nodes { topic { name } } }
+                    }
                   }
                 }
               }
             }
           }
         }
+      `, { first });
+
+      const target = (data?.viewer?.lists?.nodes ?? []).find(
+        (n) => n.name?.toLowerCase() === cleanName.toLowerCase()
+      );
+      const items = (target?.items?.nodes ?? [])
+        .filter((r) => r?.nameWithOwner)
+        .map((r) => ({
+          full_name: r.nameWithOwner,
+          description: sanitizeText(r.description),
+          html_url: r.url,
+          stargazers_count: r.stargazerCount ?? 0,
+          pushed_at: r.pushedAt ?? '',
+          language: r.primaryLanguage?.name ?? null,
+          topics: (r.repositoryTopics?.nodes ?? []).map((t) => t.topic?.name).filter(Boolean)
+        }));
+      return { listName: cleanName, items, total: items.length };
+    });
+  }
+
+  async listStarred({ page = 1, perPage = 30, refresh = false } = {}) {
+    return this.#withCache(`starred:${page}:${perPage}`, refresh, async () => {
+      if (this.#mock) {
+        const start = (page - 1) * perPage;
+        const items = MOCK_REPOS.slice(start, start + perPage);
+        return { items, total: MOCK_REPOS.length, hasMore: start + perPage < MOCK_REPOS.length };
       }
-    `, { first });
 
-    const target = (data?.viewer?.lists?.nodes ?? []).find(
-      (n) => n.name?.toLowerCase() === cleanName.toLowerCase()
-    );
-    const items = (target?.items?.nodes ?? [])
-      .filter((r) => r?.nameWithOwner)
-      .map((r) => ({
-        full_name: r.nameWithOwner,
+      const raw = await this.#runRest(`/user/starred?page=${page}&per_page=${perPage}`);
+      const items = raw.map((r) => ({
+        id: r.id,
+        full_name: r.full_name,
+        language: r.language ?? null,
+        topics: Array.isArray(r.topics) ? r.topics : [],
+        stargazers_count: r.stargazers_count ?? 0,
         description: sanitizeText(r.description),
-        html_url: r.url,
-        stargazers_count: r.stargazerCount ?? 0,
-        pushed_at: r.pushedAt ?? '',
-        language: r.primaryLanguage?.name ?? null,
-        topics: (r.repositoryTopics?.nodes ?? []).map((t) => t.topic?.name).filter(Boolean)
+        html_url: r.html_url,
+        pushed_at: r.pushed_at ?? ''
       }));
-    const result = { listName: cleanName, items, total: items.length };
-    this.#cache.set(key, result);
-    return result;
+      return { items, total: items.length, hasMore: items.length === perPage };
+    });
   }
 
-  async listStarred({ page = 1, perPage = 30 } = {}) {
-    const key = `starred:${page}:${perPage}`;
-    const cached = this.#cache.get(key);
-    if (cached) return cached;
-
-    if (this.#mock) {
-      const start = (page - 1) * perPage;
-      const items = MOCK_REPOS.slice(start, start + perPage);
-      const result = { items, total: MOCK_REPOS.length, hasMore: start + perPage < MOCK_REPOS.length };
-      this.#cache.set(key, result);
-      return result;
-    }
-
-    const raw = await this.#runRest(`/user/starred?page=${page}&per_page=${perPage}`);
-    const items = raw.map((r) => ({
-      id: r.id,
-      full_name: r.full_name,
-      language: r.language ?? null,
-      topics: Array.isArray(r.topics) ? r.topics : [],
-      stargazers_count: r.stargazers_count ?? 0,
-      description: sanitizeText(r.description),
-      html_url: r.html_url,
-      pushed_at: r.pushed_at ?? ''
-    }));
-    const result = { items, total: items.length, hasMore: items.length === perPage };
-    this.#cache.set(key, result);
-    return result;
-  }
-
-  async search({ language, topic, query } = {}) {
+  async search({ language, topic, query, refresh = false } = {}) {
     const { items: allItems } = this.#mock
       ? { items: [...MOCK_REPOS] }
-      : await this.listStarred({ page: 1, perPage: 100 });
+      : await this.listStarred({ page: 1, perPage: 100, refresh });
     let filtered = allItems;
     if (language) {
       filtered = filtered.filter((r) => (r.language ?? '').toLowerCase() === language.toLowerCase());
@@ -309,99 +309,89 @@ export class GitHubStars {
     return { items: filtered, total: filtered.length };
   }
 
-  async getDetails(fullName) {
+  async getDetails(fullName, { refresh = false } = {}) {
     if (!fullName || !REPO_SLUG_RE.test(fullName) || fullName.includes('..')) {
       throw new Error('Invalid repository slug: expected owner/repo');
     }
-    const key = `detail:${fullName}`;
-    const cached = this.#cache.get(key);
-    if (cached) return cached;
+    return this.#withCache(`detail:${fullName}`, refresh, async () => {
+      if (this.#mock) {
+        return MOCK_REPOS.find((r) => r.full_name === fullName) ?? {
+          ...MOCK_REPOS[0],
+          full_name: fullName
+        };
+      }
 
-    if (this.#mock) {
-      const repo = MOCK_REPOS.find((r) => r.full_name === fullName) ?? {
-        ...MOCK_REPOS[0],
-        full_name: fullName
+      const r = await this.#runRest(`/repos/${fullName}`);
+      return {
+        id: r.id,
+        full_name: r.full_name,
+        description: sanitizeText(r.description),
+        language: r.language ?? null,
+        topics: Array.isArray(r.topics) ? r.topics : [],
+        stargazers_count: r.stargazers_count ?? 0,
+        html_url: r.html_url,
+        pushed_at: r.pushed_at ?? ''
       };
-      this.#cache.set(key, repo);
-      return repo;
-    }
-
-    const r = await this.#runRest(`/repos/${fullName}`);
-    const repo = {
-      id: r.id,
-      full_name: r.full_name,
-      description: sanitizeText(r.description),
-      language: r.language ?? null,
-      topics: Array.isArray(r.topics) ? r.topics : [],
-      stargazers_count: r.stargazers_count ?? 0,
-      html_url: r.html_url,
-      pushed_at: r.pushed_at ?? ''
-    };
-    this.#cache.set(key, repo);
-    return repo;
+    });
   }
 
-  async auditNonForks(owner = 'OxDurgeshxO') {
+  async auditNonForks(owner = 'OxDurgeshxO', { refresh = false } = {}) {
     if (!OWNER_RE.test(owner)) throw new Error('Invalid GitHub owner handle');
-    const key = `audit:${owner}`;
-    const cached = this.#cache.get(key);
-    if (cached) return cached;
-
-    let repos;
-    if (this.#mock) {
-      repos = MOCK_OWNED_REPOS;
-    } else {
-      const data = await this.#runGraphql(`
-        query($owner: String!) {
-          user(login: $owner) {
-            repositories(first: 40, orderBy: { field: PUSHED_AT, direction: DESC }) {
-              nodes {
-                name isPrivate isArchived isFork stargazerCount description pushedAt
-                primaryLanguage { name }
-                licenseInfo { spdxId }
-                readme: object(expression: "HEAD:README.md") { ... on Blob { byteSize } }
+    return this.#withCache(`audit:${owner}`, refresh, async () => {
+      let repos;
+      if (this.#mock) {
+        repos = MOCK_OWNED_REPOS;
+      } else {
+        const data = await this.#runGraphql(`
+          query($owner: String!) {
+            user(login: $owner) {
+              repositories(first: 40, orderBy: { field: PUSHED_AT, direction: DESC }) {
+                nodes {
+                  name isPrivate isArchived isFork stargazerCount description pushedAt
+                  primaryLanguage { name }
+                  licenseInfo { spdxId }
+                  readme: object(expression: "HEAD:README.md") { ... on Blob { byteSize } }
+                }
               }
             }
           }
-        }
-      `, { owner });
-      repos = (data?.user?.repositories?.nodes ?? []).map((r) => ({
-        name: r.name,
-        isPrivate: Boolean(r.isPrivate),
-        isArchived: Boolean(r.isArchived),
-        isFork: Boolean(r.isFork),
-        stargazers_count: r.stargazerCount ?? 0,
-        description: sanitizeText(r.description),
-        primaryLanguage: r.primaryLanguage,
-        licenseInfo: r.licenseInfo,
-        pushedAt: r.pushedAt,
-        hasReadme: Boolean(r.readme?.byteSize > 0)
-      }));
-    }
+        `, { owner });
+        repos = (data?.user?.repositories?.nodes ?? []).map((r) => ({
+          name: r.name,
+          isPrivate: Boolean(r.isPrivate),
+          isArchived: Boolean(r.isArchived),
+          isFork: Boolean(r.isFork),
+          stargazers_count: r.stargazerCount ?? 0,
+          description: sanitizeText(r.description),
+          primaryLanguage: r.primaryLanguage,
+          licenseInfo: r.licenseInfo,
+          pushedAt: r.pushedAt,
+          hasReadme: Boolean(r.readme?.byteSize > 0)
+        }));
+      }
 
-    const nonForks = repos
-      .filter((r) => !r.isFork)
-      .map((r) => ({
-        name: r.name,
-        isPrivate: r.isPrivate,
-        isArchived: r.isArchived,
-        language: r.primaryLanguage?.name ?? null,
-        license: r.licenseInfo?.spdxId ?? null,
-        hasReadme: Boolean(r.hasReadme),
-        stargazers_count: r.stargazers_count ?? 0,
-        pushedAt: r.pushedAt,
-        readinessScore: scoreRepoReadiness(r)
-      }));
+      const nonForks = repos
+        .filter((r) => !r.isFork)
+        .map((r) => ({
+          name: r.name,
+          isPrivate: r.isPrivate,
+          isArchived: r.isArchived,
+          language: r.primaryLanguage?.name ?? null,
+          license: r.licenseInfo?.spdxId ?? null,
+          hasReadme: Boolean(r.hasReadme),
+          stargazers_count: r.stargazers_count ?? 0,
+          pushedAt: r.pushedAt,
+          readinessScore: scoreRepoReadiness(r)
+        }));
 
-    const result = {
-      owner,
-      totalOwned: repos.length,
-      nonForkCount: nonForks.length,
-      activeCount: nonForks.filter((r) => !r.isArchived).length,
-      repos: nonForks
-    };
-    this.#cache.set(key, result);
-    return result;
+      return {
+        owner,
+        totalOwned: repos.length,
+        nonForkCount: nonForks.length,
+        activeCount: nonForks.filter((r) => !r.isArchived).length,
+        repos: nonForks
+      };
+    });
   }
 }
 

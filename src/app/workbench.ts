@@ -37,10 +37,13 @@ interface Decision {
 }
 
 const app = new App({ name: 'StarForge', version: '0.2.0' }, {});
+const DAILY_MS = 24 * 60 * 60 * 1000;
 
 let allRepos: StarRepo[] = [];
 let allLists: StarListMeta[] = [];
 let activeMode: TriageMode = 'utility';
+let lastSyncedAt = 0;
+let syncing = false;
 const decisions = new Map<string, Decision>();
 
 const els = {
@@ -50,6 +53,7 @@ const els = {
   listFilter: () => document.getElementById('list-filter') as HTMLSelectElement,
   langFilter: () => document.getElementById('lang-filter') as HTMLSelectElement,
   modeBtn: () => document.getElementById('mode-toggle') as HTMLButtonElement,
+  refreshBtn: () => document.getElementById('refresh-btn') as HTMLButtonElement,
   repoList: () => document.getElementById('repo-list')!,
   sendSummaryBtn: () => document.getElementById('send-summary') as HTMLButtonElement,
   saveBtn: () => document.getElementById('save-draft') as HTMLButtonElement,
@@ -199,6 +203,43 @@ function hydrateData(sc: any) {
   render();
 }
 
+function markSynced(label: string) {
+  lastSyncedAt = Date.now();
+  const hhmm = new Date(lastSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  setStatus(`${label} (auto-daily on · ${hhmm})`);
+}
+
+async function syncActiveView({ refresh = false } = {}) {
+  if (syncing) return;
+  syncing = true;
+  const refreshBtn = els.refreshBtn();
+  refreshBtn.disabled = true;
+  const listName = els.listFilter().value;
+
+  try {
+    setStatus(refresh ? 'Refreshing live GitHub stars…' : `Fetching list "${listName || 'all'}"…`);
+    const requests: Promise<any>[] = [
+      listName
+        ? app.callServerTool({ name: 'stars_get_list_items', arguments: { listName, first: 50, refresh } })
+        : app.callServerTool({ name: 'list_starred_repos', arguments: { page: 1, perPage: 50, refresh } })
+    ];
+    if (refresh) {
+      requests.push(app.callServerTool({ name: 'stars_list_collections', arguments: { refresh: true } }));
+    }
+    const [itemsRes, collectionsRes] = await Promise.all(requests);
+    if (collectionsRes?.structuredContent) {
+      hydrateData(collectionsRes.structuredContent);
+    }
+    hydrateData((itemsRes as any)?.structuredContent);
+    markSynced(refresh ? `Refreshed ${allRepos.length} repositories` : `Showing ${allRepos.length} repositories`);
+  } catch (err: any) {
+    setStatus(`Sync error: ${err?.message ?? String(err)}`);
+  } finally {
+    syncing = false;
+    refreshBtn.disabled = false;
+  }
+}
+
 // Register SEP-1865 handlers BEFORE app.connect()
 app.ontoolinput = ({ arguments: args }: any) => {
   setStatus(`Loading StarForge (${args?.listName || 'all stars'})…`);
@@ -206,7 +247,7 @@ app.ontoolinput = ({ arguments: args }: any) => {
 
 app.ontoolresult = (result: any) => {
   hydrateData(result?.structuredContent);
-  setStatus('Synced with StarForge MCP server.');
+  markSynced('Synced with StarForge MCP server');
 };
 
 app.ontoolcancelled = () => {
@@ -221,23 +262,24 @@ async function init() {
   els.search().addEventListener('input', render);
   els.langFilter().addEventListener('change', render);
   els.saveBtn().addEventListener('click', () => void persistDraft());
+  els.refreshBtn().addEventListener('click', () => void syncActiveView({ refresh: true }));
 
   els.modeBtn().addEventListener('click', () => {
     activeMode = activeMode === 'utility' ? 'skills' : 'utility';
     els.modeBtn().textContent = activeMode === 'utility' ? 'Mode: Personal Utility' : 'Mode: Skill Extraction';
   });
 
-  els.listFilter().addEventListener('change', async () => {
-    const listName = els.listFilter().value;
-    try {
-      setStatus(`Fetching list "${listName || 'all'}"…`);
-      const res = listName
-        ? await app.callServerTool({ name: 'stars_get_list_items', arguments: { listName, first: 50 } })
-        : await app.callServerTool({ name: 'list_starred_repos', arguments: { page: 1, perPage: 50 } });
-      hydrateData((res as any)?.structuredContent);
-      setStatus(`Showing ${allRepos.length} repositories.`);
-    } catch (err: any) {
-      setStatus(`Fetch error: ${err?.message ?? String(err)}`);
+  els.listFilter().addEventListener('change', () => void syncActiveView({ refresh: false }));
+
+  setInterval(() => {
+    if (lastSyncedAt > 0 && Date.now() - lastSyncedAt >= DAILY_MS) {
+      void syncActiveView({ refresh: true });
+    }
+  }, 60 * 60 * 1000);
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && lastSyncedAt > 0 && Date.now() - lastSyncedAt >= DAILY_MS) {
+      void syncActiveView({ refresh: true });
     }
   });
 
