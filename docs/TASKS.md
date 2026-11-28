@@ -15,3 +15,4 @@
 - [x] Author `~/.gemini/config/sidecars/daily-repoforge-sync/sidecar.json`
 - [x] Run `npm run build`, mirror `dist/`, and verify `npm run typecheck && npm test` (14/14 passed)
 - [x] Add GitHub Actions CI workflow (`.github/workflows/ci.yml`) and push to private repo
+- [x] Stage 1–4 upgrades: persistent triage state, daily snapshot delta, 52w commit pulse, CI rollup pills, Fix Gaps action, hotkeys, guarded `repo_update_metadata` (`15/15` tests)

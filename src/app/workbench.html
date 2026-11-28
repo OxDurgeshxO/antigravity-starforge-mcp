@@ -21,17 +21,18 @@
   body { background: var(--bg); color: var(--text); font-family: var(--font-sans, system-ui, sans-serif); font-size: 13px; min-height: 100vh; }
   header { background: var(--surface); border-bottom: 1px solid var(--border); padding: 12px 16px; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
   header h1 { font-size: 15px; font-weight: 600; }
-  .header-meta { display: flex; align-items: center; gap: 8px; }
+  .header-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .badge { background: var(--accent); color: #fff; border-radius: 999px; padding: 2px 9px; font-size: 11px; font-weight: 700; }
   .summary-pill { border: 1px solid var(--border); color: var(--muted); border-radius: 999px; padding: 2px 8px; font-size: 11px; }
   .toolbar { padding: 10px 16px; display: flex; flex-wrap: wrap; gap: 8px; border-bottom: 1px solid var(--border); }
   input[type="text"], select, .mode-btn { background: var(--surface); border: 1px solid var(--border); color: var(--text); border-radius: 6px; padding: 6px 10px; font-size: 12px; }
   .mode-btn { cursor: pointer; }
   .mode-btn:disabled { opacity: 0.6; cursor: wait; }
-  input[type="text"] { flex: 1; min-width: 170px; }
-  .status { padding: 6px 16px; font-size: 11px; color: var(--muted); }
+  input[type="text"] { flex: 1; min-width: 150px; }
+  .status { padding: 6px 16px; font-size: 11px; color: var(--muted); display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
   .repo-list { padding: 10px 16px 68px; display: flex; flex-direction: column; gap: 8px; }
   .repo-card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
+  .repo-card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
   .repo-info { flex: 1; min-width: 0; }
   .repo-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
   .repo-name { font-weight: 600; color: var(--accent); font-size: 13px; text-decoration: none; cursor: pointer; background: none; border: none; padding: 0; font-family: inherit; }
@@ -40,19 +41,25 @@
   .pill.archived { border-color: #f85149; color: #f85149; }
   .pill.score-ok { border-color: #3fb950; color: #3fb950; }
   .pill.score-gap { border-color: #d29922; color: #d29922; }
+  .pill.ci-pass { border-color: #3fb950; color: #3fb950; }
+  .pill.ci-fail { border-color: #f85149; color: #f85149; }
   .repo-desc { color: var(--muted); font-size: 12px; margin-top: 4px; }
+  .repo-gaps { color: #d29922; font-size: 11px; margin-top: 4px; }
   .repo-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 7px; font-size: 11px; color: var(--muted); }
   .lang-item { display: inline-flex; align-items: center; gap: 5px; }
   .lang-dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; background: #8b949e; }
   .right-col { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; flex-shrink: 0; }
-  .sparkline { width: 88px; height: 20px; }
-  .actions { display: flex; gap: 5px; flex-wrap: wrap; }
+  .sparkline { width: 96px; height: 22px; }
+  .actions { display: flex; gap: 5px; flex-wrap: wrap; justify-content: flex-end; }
   .btn { border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; cursor: pointer; font-size: 11px; background: transparent; color: var(--text); }
   .btn.keep.active { background: var(--keep); color: #0c1219; border-color: var(--keep); }
   .btn.polish.active { background: var(--polish); color: #0c1219; border-color: var(--polish); }
   .btn.archive.active { background: var(--archive); color: #fff; border-color: var(--archive); }
   .btn.remove.active { background: var(--remove); color: #0c1219; border-color: var(--remove); }
-  .save-bar { position: fixed; bottom: 0; left: 0; right: 0; background: var(--surface); border-top: 1px solid var(--border); padding: 8px 16px; display: flex; justify-content: flex-end; gap: 8px; }
+  .btn.fix-btn { border-color: var(--polish); color: var(--polish); }
+  .save-bar { position: fixed; bottom: 0; left: 0; right: 0; background: var(--surface); border-top: 1px solid var(--border); padding: 8px 16px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .hotkey-hint { font-size: 10px; color: var(--muted); }
+  .save-actions { display: flex; gap: 8px; }
   .save-btn { background: var(--accent); color: #fff; border: none; border-radius: 6px; padding: 6px 14px; font-weight: 600; cursor: pointer; font-size: 12px; }
   .loading { padding: 28px; text-align: center; color: var(--muted); }
 </style>
@@ -62,11 +69,12 @@
   <h1>RepoForge Workbench</h1>
   <div class="header-meta">
     <span class="summary-pill" id="split-pill">Public / Private</span>
+    <span class="summary-pill" id="health-pill">Readiness</span>
     <span class="badge" id="count">waiting</span>
   </div>
 </header>
 <div class="toolbar">
-  <input type="text" id="search" placeholder="Find a repository…">
+  <input type="text" id="search" placeholder="Find a repository (/ to focus)…">
   <select id="type-filter" aria-label="Filter by repository type">
     <option value="all">Type: All</option>
     <option value="public">Public</option>
@@ -77,6 +85,16 @@
     <option value="templates">Templates</option>
   </select>
   <select id="lang-filter" aria-label="Filter by language"><option value="">All Languages</option></select>
+  <select id="status-filter" aria-label="Filter by triage or health status">
+    <option value="">All Health</option>
+    <option value="gaps">Needs Polish (&lt;10/10)</option>
+    <option value="stale">Stale (&gt;90d)</option>
+    <option value="untriaged">Untriaged</option>
+    <option value="keep">Keep</option>
+    <option value="polish">Polish</option>
+    <option value="archive">Archive</option>
+    <option value="remove">Remove</option>
+  </select>
   <select id="sort-select" aria-label="Sort repositories">
     <option value="updated">Sort: Last updated</option>
     <option value="name">Sort: Name</option>
@@ -86,11 +104,14 @@
   <button type="button" id="mode-toggle" class="mode-btn">Mode: Portfolio Audit</button>
   <button type="button" id="refresh-btn" class="mode-btn" title="Bypass 5-minute cache and sync live GitHub repositories">Refresh</button>
 </div>
-<div class="status" id="status">Connecting to Antigravity MCP host…</div>
+<div class="status"><span id="status">Connecting to Antigravity MCP host…</span><span id="tag-summary"></span></div>
 <main class="repo-list" id="repo-list"><div class="loading">Awaiting tool result…</div></main>
 <div class="save-bar">
-  <button type="button" id="send-summary" class="btn">Send Summary to Chat</button>
-  <button type="button" id="save-draft" class="save-btn">Save Draft</button>
+  <span class="hotkey-hint">Keys: / search · j/k move · 1-4 tag</span>
+  <div class="save-actions">
+    <button type="button" id="send-summary" class="btn">Send Summary to Chat</button>
+    <button type="button" id="save-draft" class="save-btn">Save Draft</button>
+  </div>
 </div>
 <!-- WORKBENCH_BUNDLE -->
 </body>

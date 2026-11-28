@@ -10,7 +10,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { registerAppTool, registerAppResource, RESOURCE_MIME_TYPE } from '@modelcontextprotocol/ext-apps/server';
 import { z } from 'zod';
-import { GitHubRepos, saveRepoTriageDraft } from '../core/github-repos.mjs';
+import { GitHubRepos, saveRepoTriageDraft, loadRepoTriageDraft } from '../core/github-repos.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BUNDLED_MODE = path.basename(__dirname) === 'dist';
@@ -44,8 +44,9 @@ export function createRepoforgeServer(reposClient = new GitHubRepos()) {
     {
       instructions: [
         'RepoForge GitHub All-Repositories & Portfolio Intelligence MCP server (`ui://repoforge/workbench.html`).',
-        '- Read-only discovery tools: `repos_list_all`, `repos_search`, `repos_get_details`, `repos_audit_portfolio`, `repos_language_summary`.',
-        '- Launch visual SEP-1865 workbench with `open_repos_workbench` (`{}` empty input supported).',
+        '- Read-only discovery tools: `repos_list_all`, `repos_search`, `repos_get_details`, `repos_audit_portfolio`, `repos_language_summary`, `repos_daily_delta`.',
+        '- Guarded write tool (requires confirm=true): `repo_update_metadata`.',
+        '- Launch visual SEP-1865 workbench with `open_repos_workbench` (`{}` empty input supported, restores saved triage tags).',
         '- App-only `app_save_repo_triage` is reserved for UI iframe calls and writes strictly inside `scratch/`.',
         '- Auth uses `GITHUB_TOKEN` env var or authenticated `gh`; set `REPOFORGE_MOCK=1` for deterministic offline mock mode.'
       ].join('\n')
@@ -238,7 +239,7 @@ export function createRepoforgeServer(reposClient = new GitHubRepos()) {
     },
     async ({ type, language, sort, mode, refresh } = {}) => {
       const force = Boolean(refresh);
-      const [listing, summary] = await Promise.all([
+      const [listing, summary, saved] = await Promise.all([
         reposClient.listAll({
           type: type ?? 'all',
           language,
@@ -247,7 +248,8 @@ export function createRepoforgeServer(reposClient = new GitHubRepos()) {
           perPage: 200,
           refresh: force
         }),
-        reposClient.languageSummary({ refresh: force })
+        reposClient.languageSummary({ refresh: force }),
+        loadRepoTriageDraft({ scratchRoot: SCRATCH_DIR }).catch(() => ({ decisions: [] }))
       ]);
       const payload = {
         mode: mode ?? 'audit',
@@ -255,17 +257,63 @@ export function createRepoforgeServer(reposClient = new GitHubRepos()) {
         sort: sort ?? 'updated',
         owner: listing.owner,
         summary,
-        items: listing.items
+        items: listing.items,
+        savedDecisions: saved.decisions ?? []
       };
       return {
         content: [
           {
             type: 'text',
-            text: `Opened RepoForge Workbench (${listing.items.length} of ${summary.totalRepos} repos; ${summary.publicCount} public, ${summary.privateCount} private).`
+            text: `Opened RepoForge Workbench (${listing.items.length} of ${summary.totalRepos} repos; ${summary.publicCount} public, ${summary.privateCount} private, ${saved.decisions?.length ?? 0} saved tags).`
           }
         ],
         structuredContent: payload
       };
+    }
+  );
+
+  // 7. Daily snapshot delta tool
+  server.registerTool(
+    'repos_daily_delta',
+    {
+      title: 'RepoForge Daily Delta',
+      description: 'Compare live owned GitHub repositories against stored snapshot inside plugin data dir to report new/removed repos, readiness shifts, and stale (>90d) repos.',
+      inputSchema: z.object({
+        refresh: z.boolean().optional()
+      }),
+      annotations: { readOnlyHint: true }
+    },
+    async ({ refresh } = {}) => {
+      const dataRoot = DATA_DIR ?? SCRATCH_DIR;
+      const data = await reposClient.getDailyDelta({ dataRoot, refresh: Boolean(refresh) });
+      return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }], structuredContent: data };
+    }
+  );
+
+  // 8. Confirmation-gated repository metadata update / archive
+  server.registerTool(
+    'repo_update_metadata',
+    {
+      title: 'Update Repository Metadata',
+      description: 'Update repository description, topics, or archived flag. Requires explicit confirm=true.',
+      inputSchema: z.object({
+        fullName: z.string().min(3),
+        description: z.string().optional(),
+        topics: z.array(z.string().min(1)).optional(),
+        archived: z.boolean().optional(),
+        confirm: z.boolean().optional()
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false }
+    },
+    async ({ fullName, description, topics, archived, confirm }) => {
+      const data = await reposClient.updateRepoMetadata({
+        fullName,
+        description,
+        topics,
+        archived,
+        confirm: Boolean(confirm)
+      });
+      return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }], structuredContent: data };
     }
   );
 

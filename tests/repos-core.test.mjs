@@ -11,7 +11,9 @@ import {
   GitHubRepos,
   sanitizeText,
   scoreRepoReadiness,
-  saveRepoTriageDraft
+  saveRepoTriageDraft,
+  loadRepoTriageDraft,
+  computeRepoSnapshotDelta
 } from '../src/core/github-repos.mjs';
 
 describe('GitHubRepos — all owned repos, filtering, sorting & caching', () => {
@@ -121,6 +123,28 @@ describe('GitHubRepos — all owned repos, filtering, sorting & caching', () => 
     const cleared = await gr.listAll();
     assert.equal(apiCalls, 3);
     assert.equal(cleared.items[0].name, 'repo-3');
+  });
+
+  it('guards updateRepoMetadata without confirm=true and computes daily delta snapshots', async () => {
+    const gr = new GitHubRepos({ _mock: true });
+    await assert.rejects(
+      () => gr.updateRepoMetadata({ fullName: 'OxDurgeshxO/agy-forge', description: 'Updated' }),
+      /Confirmation required/i
+    );
+    const ok = await gr.updateRepoMetadata({ fullName: 'OxDurgeshxO/agy-forge', description: 'Updated', confirm: true });
+    assert.equal(ok.ok, true);
+
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'repoforge-delta-'));
+    try {
+      const d1 = await gr.getDailyDelta({ dataRoot: tmp });
+      assert.equal(d1.previousTotal, 0);
+      assert.equal(d1.delta.added.length, d1.totalRepos);
+      const d2 = await gr.getDailyDelta({ dataRoot: tmp });
+      assert.equal(d2.previousTotal, d1.totalRepos);
+      assert.equal(d2.delta.added.length, 0);
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
   });
 });
 
@@ -232,6 +256,22 @@ describe('saveRepoTriageDraft — scratch containment', () => {
         () => saveRepoTriageDraft({ decisions: [], filename: 'bad.sh', scratchRoot: tmp }),
         /traversal/i
       );
+
+      const loaded = await loadRepoTriageDraft({ scratchRoot: tmp });
+      assert.equal(loaded.decisions.length, 1);
+      assert.equal(loaded.decisions[0].fullName, 'OxDurgeshxO/agy-forge');
+      assert.equal(loaded.decisions[0].action, 'keep');
+
+      const delta = computeRepoSnapshotDelta(
+        [{ full_name: 'OxDurgeshxO/a', readinessScore: 6, pushed_at: '2026-01-01T00:00:00Z' }],
+        [
+          { full_name: 'OxDurgeshxO/a', readinessScore: 10, pushed_at: '2026-11-28T00:00:00Z' },
+          { full_name: 'OxDurgeshxO/b', readinessScore: 8, pushed_at: '2026-01-01T00:00:00Z' }
+        ]
+      );
+      assert.deepEqual(delta.added, ['OxDurgeshxO/b']);
+      assert.equal(delta.readinessChanges.length, 1);
+      assert.equal(delta.staleOver90d.length, 1);
     } finally {
       await fs.rm(tmp, { recursive: true, force: true });
     }

@@ -86,10 +86,10 @@ describe('MCP Protocol & SEP-1865 live stdio verification', () => {
     client.notify('notifications/initialized', {});
   });
 
-  it('lists all 7 tools with expected metadata and app-only visibility', async () => {
+  it('lists all 9 tools with expected metadata and app-only visibility', async () => {
     const res = await client.request(2, 'tools/list', {});
     const tools = res.result?.tools ?? [];
-    assert.equal(tools.length, 7);
+    assert.equal(tools.length, 9);
 
     const openTool = tools.find((t) => t.name === 'open_repos_workbench');
     assert.ok(openTool, 'missing open_repos_workbench');
@@ -99,6 +99,12 @@ describe('MCP Protocol & SEP-1865 live stdio verification', () => {
     const saveTool = tools.find((t) => t.name === 'app_save_repo_triage');
     assert.ok(saveTool, 'missing app_save_repo_triage');
     assert.deepEqual(saveTool._meta?.ui?.visibility, ['app']);
+
+    const deltaTool = tools.find((t) => t.name === 'repos_daily_delta');
+    assert.ok(deltaTool, 'missing repos_daily_delta');
+
+    const updateTool = tools.find((t) => t.name === 'repo_update_metadata');
+    assert.ok(updateTool, 'missing repo_update_metadata');
   });
 
   it('lists and reads SEP-1865 ui://repoforge/workbench.html HTML resource under 10 MiB', async () => {
@@ -140,12 +146,25 @@ describe('MCP Protocol & SEP-1865 live stdio verification', () => {
     assert.ok(uiRes.result?.structuredContent?.items?.length >= 5);
   });
 
-  it('rejects path traversal inside app_save_repo_triage and keeps stdout pure JSON', async () => {
+  it('rejects path traversal inside app_save_repo_triage, guards repo_update_metadata, and keeps stdout pure JSON', async () => {
     const errRes = await client.request(10, 'tools/call', {
       name: 'app_save_repo_triage',
       arguments: { filename: '../../pwned.md', decisions: [] }
     });
     assert.equal(errRes.result?.isError, true);
+
+    const guardRes = await client.request(11, 'tools/call', {
+      name: 'repo_update_metadata',
+      arguments: { fullName: 'OxDurgeshxO/agy-forge', description: 'Test' }
+    });
+    assert.equal(guardRes.result?.isError, true);
+
+    const deltaRes = await client.request(12, 'tools/call', {
+      name: 'repos_daily_delta',
+      arguments: {}
+    });
+    assert.ok(deltaRes.result?.structuredContent?.totalRepos >= 5);
+
     assert.equal(client.nonJsonLines.length, 0, `Non-JSON stdout detected: ${client.nonJsonLines.join(' | ')}`);
   });
 });

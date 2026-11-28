@@ -13,8 +13,30 @@ import path from 'node:path';
 const execFile = promisify(execFileCb);
 const CACHE_TTL_MS = 5 * 60 * 1000;
 const CACHE_MAX = 200;
+const DAY_MS = 24 * 60 * 60 * 1000;
 const REPO_SLUG_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const OWNER_RE = /^[A-Za-z0-9-]+$/;
+
+function isStaleOver(iso, days = 90) {
+  if (!iso) return false;
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return false;
+  return (Date.now() - ts) / DAY_MS > days;
+}
+
+function resolveContainedFile(rootDir, filename) {
+  if (!rootDir) throw new Error('scratchRoot is required');
+  if (typeof filename !== 'string' || filename.includes('..') || path.isAbsolute(filename) || !/^[A-Za-z0-9_.-]+\.(md|json)$/.test(filename)) {
+    throw new Error('Invalid draft filename: traversal or disallowed characters rejected');
+  }
+  fs.mkdirSync(rootDir, { recursive: true });
+  const realRoot = fs.realpathSync(rootDir);
+  const resolved = path.resolve(realRoot, filename);
+  if (resolved !== realRoot && !resolved.startsWith(realRoot + path.sep)) {
+    throw new Error('Path traversal rejected: escapes scratch directory');
+  }
+  return resolved;
+}
 
 /** Bounded in-memory LRU cache with TTL */
 class LRUCache {
@@ -255,6 +277,7 @@ function normalizeGraphqlNode(r) {
   const recentCommits = (r.defaultBranchRef?.target?.history?.nodes ?? [])
     .map((c) => c?.committedDate)
     .filter(Boolean);
+  const ciStatus = r.defaultBranchRef?.target?.statusCheckRollup?.state ?? null;
   const normalized = {
     name: sanitizeText(r.name, 120),
     full_name: sanitizeText(r.nameWithOwner, 200),
@@ -266,6 +289,7 @@ function normalizeGraphqlNode(r) {
     isTemplate: Boolean(r.isTemplate),
     stargazers_count: r.stargazerCount ?? 0,
     forks_count: r.forkCount ?? 0,
+    diskUsageKb: r.diskUsage ?? 0,
     pushed_at: r.pushedAt ?? '',
     updated_at: r.updatedAt ?? r.pushedAt ?? '',
     language: r.primaryLanguage?.name ?? null,
@@ -276,9 +300,12 @@ function normalizeGraphqlNode(r) {
     openIssues: r.issues?.totalCount ?? 0,
     openPrs: r.pullRequests?.totalCount ?? 0,
     hasReadme: Boolean(r.readme?.byteSize > 0),
+    ciStatus,
+    isStale: !r.isArchived && isStaleOver(r.pushedAt, 90),
     recentCommits
   };
-  return { ...normalized, readinessScore: scoreRepoReadiness(normalized) };
+  const readinessScore = scoreRepoReadiness(normalized);
+  return { ...normalized, readinessScore, missing: getMissingItems(normalized) };
 }
 
 function applyTypeFilter(items, type = 'all') {
@@ -311,7 +338,7 @@ function applySort(items, sort = 'updated') {
 }
 
 const VIEWER_REPOS_QUERY = `
-  query($cursor: String) {
+  query($cursor: String, $since: GitTimestamp) {
     viewer {
       login
       repositories(first: 100, after: $cursor, ownerAffiliations: [OWNER], orderBy: { field: PUSHED_AT, direction: DESC }) {
@@ -326,6 +353,7 @@ const VIEWER_REPOS_QUERY = `
           isFork
           isArchived
           isTemplate
+          diskUsage
           stargazerCount
           forkCount
           pushedAt
@@ -340,7 +368,8 @@ const VIEWER_REPOS_QUERY = `
             name
             target {
               ... on Commit {
-                history(first: 12) {
+                statusCheckRollup { state }
+                history(first: 60, since: $since) {
                   nodes { committedDate }
                 }
               }
@@ -411,36 +440,54 @@ export class GitHubRepos {
     return json.data;
   }
 
-  async #runRest(apiPath) {
+  async #runRest(apiPath, { method = 'GET', body } = {}) {
     if (this.#token) {
       const res = await fetch(`https://api.github.com${apiPath}`, {
+        method,
         headers: {
           Authorization: `Bearer ${this.#token}`,
           Accept: 'application/vnd.github+json',
           'X-GitHub-Api-Version': '2022-11-28',
-          'User-Agent': 'antigravity-repoforge-mcp'
-        }
+          'User-Agent': 'antigravity-repoforge-mcp',
+          ...(body ? { 'Content-Type': 'application/json' } : {})
+        },
+        ...(body ? { body: JSON.stringify(body) } : {})
       });
       if (!res.ok) throw new Error(`GitHub API ${res.status}`);
       return res.json();
     }
-    const { stdout } = await this.#ghRunner(['api', apiPath]);
+    const args = ['api', apiPath];
+    if (method !== 'GET') args.push('-X', method);
+    if (body) {
+      for (const [k, v] of Object.entries(body)) {
+        if (typeof v === 'boolean') args.push('-F', `${k}=${v}`);
+        else if (typeof v === 'string') args.push('-f', `${k}=${v}`);
+      }
+    }
+    const { stdout } = await this.#ghRunner(args);
     return JSON.parse(stdout);
   }
 
   async #fetchAllOwned({ refresh = false } = {}) {
     return this.#withCache('owned:all', refresh, async () => {
       if (this.#mock) {
-        const items = MOCK_OWNED_REPOS.map((r) => ({ ...r, readinessScore: scoreRepoReadiness(r) }));
+        const items = MOCK_OWNED_REPOS.map((r) => ({
+          ...r,
+          ciStatus: r.isArchived ? null : 'SUCCESS',
+          isStale: !r.isArchived && isStaleOver(r.pushed_at, 90),
+          readinessScore: scoreRepoReadiness(r),
+          missing: getMissingItems(r)
+        }));
         return { owner: 'OxDurgeshxO', totalCount: items.length, items };
       }
 
+      const since = new Date(Date.now() - 365 * DAY_MS).toISOString();
       let cursor = null;
       let owner = 'OxDurgeshxO';
       let totalCount = 0;
       const items = [];
       for (let page = 0; page < 5; page++) {
-        const data = await this.#runGraphql(VIEWER_REPOS_QUERY, cursor ? { cursor } : {});
+        const data = await this.#runGraphql(VIEWER_REPOS_QUERY, cursor ? { cursor, since } : { since });
         const viewer = data?.viewer;
         if (viewer?.login) owner = viewer.login;
         const repoConn = viewer?.repositories;
@@ -600,40 +647,140 @@ export class GitHubRepos {
       languages
     };
   }
+
+  async updateRepoMetadata({ fullName, description, topics, archived, confirm = false } = {}) {
+    if (confirm !== true) {
+      throw new Error('Confirmation required: pass confirm=true to modify repository metadata');
+    }
+    if (!fullName || !REPO_SLUG_RE.test(fullName) || fullName.includes('..')) {
+      throw new Error('Invalid repository slug: expected owner/repo');
+    }
+    if (this.#mock) {
+      this.clearCache();
+      return { ok: true, mock: true, fullName, description, topics, archived };
+    }
+
+    const patchBody = {};
+    if (typeof description === 'string') patchBody.description = sanitizeText(description, 350);
+    if (typeof archived === 'boolean') patchBody.archived = archived;
+    if (Object.keys(patchBody).length > 0) {
+      await this.#runRest(`/repos/${fullName}`, { method: 'PATCH', body: patchBody });
+    }
+    if (Array.isArray(topics)) {
+      const cleanTopics = topics.map((t) => sanitizeText(String(t), 50).toLowerCase()).filter(Boolean).slice(0, 20);
+      if (this.#token) {
+        await this.#runRest(`/repos/${fullName}/topics`, { method: 'PUT', body: { names: cleanTopics } });
+      } else {
+        const args = ['repo', 'edit', fullName];
+        for (const t of cleanTopics) args.push('--add-topic', t);
+        if (cleanTopics.length) await this.#ghRunner(args);
+      }
+    }
+    this.clearCache();
+    return { ok: true, fullName, updated: { ...patchBody, topics } };
+  }
+
+  async getDailyDelta({ dataRoot, refresh = false } = {}) {
+    const raw = await this.#fetchAllOwned({ refresh });
+    let prevItems = [];
+    let snapshotFile = null;
+    if (dataRoot) {
+      snapshotFile = resolveContainedFile(dataRoot, 'repos-snapshot.json');
+      try {
+        const text = await fsp.readFile(snapshotFile, 'utf8');
+        prevItems = JSON.parse(text)?.items ?? [];
+      } catch {}
+    }
+    const delta = computeRepoSnapshotDelta(prevItems, raw.items);
+    const updatedAt = new Date().toISOString();
+    if (snapshotFile) {
+      await fsp.writeFile(snapshotFile, JSON.stringify({ updatedAt, owner: raw.owner, totalCount: raw.totalCount, items: raw.items }, null, 2), 'utf8');
+    }
+    return {
+      owner: raw.owner,
+      totalRepos: raw.items.length,
+      previousTotal: prevItems.length,
+      delta,
+      updatedAt
+    };
+  }
+}
+
+export function computeRepoSnapshotDelta(prevItems = [], nextItems = []) {
+  const prevMap = new Map(prevItems.map((r) => [r.full_name, r]));
+  const nextMap = new Map(nextItems.map((r) => [r.full_name, r]));
+  const added = [];
+  const removed = [];
+  const readinessChanges = [];
+
+  for (const [slug, item] of nextMap) {
+    if (!prevMap.has(slug)) {
+      added.push(slug);
+    } else {
+      const prev = prevMap.get(slug);
+      if ((prev.readinessScore ?? 0) !== (item.readinessScore ?? 0)) {
+        readinessChanges.push({
+          full_name: slug,
+          from: prev.readinessScore ?? 0,
+          to: item.readinessScore ?? 0
+        });
+      }
+    }
+  }
+  for (const slug of prevMap.keys()) {
+    if (!nextMap.has(slug)) removed.push(slug);
+  }
+  const staleOver90d = nextItems
+    .filter((r) => !r.isArchived && isStaleOver(r.pushed_at, 90))
+    .map((r) => r.full_name);
+  return { added, removed, readinessChanges, staleOver90d };
 }
 
 /**
- * Safely resolve and persist repo triage draft markdown strictly within scratchRoot.
+ * Safely resolve and persist repo triage draft markdown + JSON state strictly within scratchRoot.
  * Prevents path traversal (`..`), null bytes, and external symlinks.
  */
 export async function saveRepoTriageDraft({ decisions = [], filename = 'repo-triage.md', scratchRoot }) {
-  if (!scratchRoot) throw new Error('scratchRoot is required');
   if (!Array.isArray(decisions)) throw new Error('decisions must be an array');
-  if (typeof filename !== 'string' || filename.includes('..') || path.isAbsolute(filename) || !/^[A-Za-z0-9_.-]+\.(md|json)$/.test(filename)) {
-    throw new Error('Invalid draft filename: traversal or disallowed characters rejected');
-  }
+  const resolved = resolveContainedFile(scratchRoot, filename);
+  const statePath = resolveContainedFile(scratchRoot, 'repo-triage-state.json');
 
-  await fsp.mkdir(scratchRoot, { recursive: true });
-  const realRoot = fs.realpathSync(scratchRoot);
-  const resolved = path.resolve(realRoot, filename);
-  if (resolved !== realRoot && !resolved.startsWith(realRoot + path.sep)) {
-    throw new Error('Path traversal rejected: escapes scratch directory');
-  }
+  const counts = { keep: 0, polish: 0, archive: 0, remove: 0 };
+  const cleanDecisions = decisions.map((d) => {
+    const fullName = sanitizeText(d.fullName, 120);
+    const mode = sanitizeText(d.mode ?? 'audit', 40);
+    const action = sanitizeText(d.action, 40);
+    const note = sanitizeText(d.note ?? '', 200);
+    if (action in counts) counts[action]++;
+    return { fullName, mode, action, note };
+  });
 
+  const updatedAt = new Date().toISOString();
   const lines = [
     '# RepoForge Triage Draft',
-    `Updated: ${new Date().toISOString()}`,
+    `Updated: ${updatedAt}`,
+    `Summary: keep=${counts.keep}, polish=${counts.polish}, archive=${counts.archive}, remove=${counts.remove}`,
     '',
     '| Repo | Mode | Action | Note |',
     '|---|---|---|---|',
-    ...decisions.map((d) => {
-      const repo = sanitizeText(d.fullName, 120);
-      const mode = sanitizeText(d.mode ?? 'audit', 40);
-      const act = sanitizeText(d.action, 40);
-      const note = sanitizeText(d.note ?? '', 200);
-      return `| ${repo} | ${mode} | ${act} | ${note} |`;
-    })
+    ...cleanDecisions.map((d) => `| ${d.fullName} | ${d.mode} | ${d.action} | ${d.note} |`)
   ];
   await fsp.writeFile(resolved, lines.join('\n') + '\n', 'utf8');
-  return { saved: decisions.length, file: resolved };
+  await fsp.writeFile(statePath, JSON.stringify({ updatedAt, decisions: cleanDecisions }, null, 2), 'utf8');
+  return { saved: cleanDecisions.length, file: resolved, counts };
+}
+
+export async function loadRepoTriageDraft({ filename = 'repo-triage-state.json', scratchRoot }) {
+  const resolved = resolveContainedFile(scratchRoot, filename);
+  try {
+    const raw = await fsp.readFile(resolved, 'utf8');
+    const parsed = JSON.parse(raw);
+    return {
+      updatedAt: parsed?.updatedAt ?? null,
+      decisions: Array.isArray(parsed?.decisions) ? parsed.decisions : []
+    };
+  } catch (err) {
+    if (err?.code === 'ENOENT') return { updatedAt: null, decisions: [] };
+    throw err;
+  }
 }
