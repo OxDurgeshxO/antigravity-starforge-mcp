@@ -34,6 +34,4 @@ jobs:
         run: npm run build
 
       - name: Run MCP protocol and unit tests
-        env:
-          STARFORGE_MOCK: "1"
         run: npm test
