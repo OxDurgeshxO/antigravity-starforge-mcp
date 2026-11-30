@@ -16,3 +16,4 @@
 - [x] Run `npm run build`, mirror `dist/`, and verify `npm run typecheck && npm test` (14/14 passed)
 - [x] Add GitHub Actions CI workflow (`.github/workflows/ci.yml`) and push to private repo
 - [x] Stage 1–4 upgrades: persistent triage state, daily snapshot delta, 52w commit pulse, CI rollup pills, Fix Gaps action, hotkeys, guarded `repo_update_metadata` (`15/15` tests)
+- [x] Major v0.3.0 upgrades: local git drift, security posture score, CI log inspector, BM25 search, hygiene scaffolder, profile showcase, notes, bulk bar (`19/19` tests)

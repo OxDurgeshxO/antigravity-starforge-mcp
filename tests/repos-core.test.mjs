@@ -11,6 +11,11 @@ import {
   GitHubRepos,
   sanitizeText,
   scoreRepoReadiness,
+  scoreRepoSecurity,
+  bm25RankRepos,
+  detectLocalDrift,
+  scaffoldRepoHygiene,
+  generateProfileShowcase,
   saveRepoTriageDraft,
   loadRepoTriageDraft,
   computeRepoSnapshotDelta,
@@ -279,5 +284,88 @@ describe('saveRepoTriageDraft — scratch containment', () => {
     } finally {
       await fs.rm(tmp, { recursive: true, force: true });
     }
+  });
+});
+
+describe('Major Upgrades — Security Score, BM25 Search, Local Drift, CI Logs, Scaffolder & Showcase', () => {
+  it('scores repository security 0..10 and ranks BM25 search results accurately', async () => {
+    assert.equal(
+      scoreRepoSecurity({ hasSecurityMd: true, hasBranchProtection: true, vulnCount: 0, hasCi: true, isArchived: false }),
+      10
+    );
+    assert.equal(
+      scoreRepoSecurity({ hasSecurityMd: false, hasBranchProtection: false, vulnCount: 3, hasCi: false, isArchived: true }),
+      0
+    );
+    assert.equal(
+      scoreRepoSecurity({ hasSecurityMd: false, hasBranchProtection: false, vulnCount: 3, hasCi: false, isArchived: false }),
+      2
+    );
+
+    const gr = new GitHubRepos({ _mock: true });
+    const ranked = bm25RankRepos((await gr.listAll()).items, 'wcag chrome extension');
+    assert.equal(ranked[0].name, 'pagelens-ext');
+  });
+
+  it('detects local git drift using injected git runner and guards scaffoldRepoHygiene', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'repoforge-local-'));
+    try {
+      const repoDir = path.join(tmp, 'agy-forge');
+      await fs.mkdir(path.join(repoDir, '.git'), { recursive: true });
+
+      const drifted = await detectLocalDrift(
+        [{ name: 'agy-forge', full_name: 'OxDurgeshxO/agy-forge' }, { name: 'uncloned-repo', full_name: 'OxDurgeshxO/uncloned-repo' }],
+        [tmp],
+        async (_dir, args) => {
+          if (args[0] === 'status') return { stdout: ' M README.md\n' };
+          if (args[0] === 'rev-list') return { stdout: '2\t0\n' };
+          if (args[0] === 'branch') return { stdout: 'main\n' };
+          return { stdout: '' };
+        }
+      );
+      assert.equal(drifted[0].driftStatus, 'dirty+ahead');
+      assert.equal(drifted[0].dirtyCount, 1);
+      assert.equal(drifted[0].ahead, 2);
+      assert.equal(drifted[1].driftStatus, 'uncloned');
+
+      await assert.rejects(
+        () => scaffoldRepoHygiene({ fullName: 'OxDurgeshxO/agy-forge', files: ['SECURITY.md'], searchRoots: [tmp] }),
+        /Confirmation required/i
+      );
+      const created = await scaffoldRepoHygiene({
+        fullName: 'OxDurgeshxO/agy-forge',
+        files: ['SECURITY.md', 'LICENSE'],
+        searchRoots: [tmp],
+        confirm: true
+      });
+      assert.equal(created.written.length, 2);
+      const secText = await fs.readFile(path.join(repoDir, 'SECURITY.md'), 'utf8');
+      assert.ok(secText.includes('Security Policy'));
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('fetches CI failure logs securely and generates Profile README Showcase markdown', async () => {
+    const gr = new GitHubRepos({
+      _mock: false,
+      _ghRunner: async (args) => {
+        if (args[0] === 'run' && args[1] === 'list') {
+          return { stdout: JSON.stringify([{ databaseId: 999, name: 'CI', conclusion: 'failure', createdAt: '2026-11-30T00:00:00Z', url: 'https://github.com/OxDurgeshxO/agy-forge/actions/runs/999' }]) };
+        }
+        if (args[0] === 'run' && args[1] === 'view') {
+          return { stdout: 'FAIL test/index.test.mjs\nAssertionError: expected 1 to equal 2\x07\n' };
+        }
+        return { stdout: '{}' };
+      }
+    });
+    const logs = await gr.getCiFailureLogs('OxDurgeshxO/agy-forge');
+    assert.equal(logs.runId, 999);
+    assert.ok(logs.excerpt.includes('AssertionError'));
+
+    const mockGr = new GitHubRepos({ _mock: true });
+    const showcase = await generateProfileShowcase(mockGr, { owner: 'OxDurgeshxO' });
+    assert.ok(showcase.markdown.includes('OxDurgeshxO'));
+    assert.ok(showcase.markdown.includes('agy-forge'));
   });
 });

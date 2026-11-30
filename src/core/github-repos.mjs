@@ -263,6 +263,53 @@ export function scoreRepoReadiness(repo) {
   return score;
 }
 
+/** Score repository security posture 0..10 */
+export function scoreRepoSecurity(repo) {
+  let score = 0;
+  if (repo.hasSecurityMd) score += 2;
+  if (repo.hasBranchProtection) score += 2;
+  if ((repo.vulnCount ?? 0) === 0) score += 2;
+  if (repo.hasCi || repo.ciStatus) score += 2;
+  if (!repo.isArchived) score += 2;
+  return score;
+}
+
+/** Zero-dependency BM25 + substring ranking over repository metadata */
+export function bm25RankRepos(items = [], query = '') {
+  const q = String(query).trim().toLowerCase();
+  if (!q) return items;
+  const terms = q.split(/[^a-z0-9]+/).filter(Boolean);
+  if (!terms.length) return items;
+
+  const docs = items.map((r) => {
+    const text = `${r.name} ${r.full_name} ${r.description ?? ''} ${r.language ?? ''} ${(r.topics ?? []).join(' ')}`.toLowerCase();
+    const tokens = text.split(/[^a-z0-9]+/).filter(Boolean);
+    const freq = new Map();
+    for (const tok of tokens) freq.set(tok, (freq.get(tok) ?? 0) + 1);
+    return { item: r, text, len: tokens.length || 1, freq };
+  });
+
+  const avgLen = docs.reduce((s, d) => s + d.len, 0) / (docs.length || 1);
+  const k1 = 1.5;
+  const b = 0.75;
+
+  const scored = [];
+  for (const d of docs) {
+    let score = d.text.includes(q) ? 3.0 : 0;
+    for (const term of terms) {
+      const df = docs.filter((x) => x.freq.has(term) || x.text.includes(term)).length;
+      if (!df) continue;
+      const idf = Math.log(1 + (docs.length - df + 0.5) / (df + 0.5));
+      const tf = d.freq.get(term) ?? (d.text.includes(term) ? 0.5 : 0);
+      if (tf > 0) {
+        score += idf * ((tf * (k1 + 1)) / (tf + k1 * (1 - b + b * (d.len / avgLen))));
+      }
+    }
+    if (score > 0) scored.push({ item: d.item, score });
+  }
+  return scored.sort((a, b) => b.score - a.score).map((x) => x.item);
+}
+
 function getMissingItems(repo) {
   const missing = [];
   if (!repo.description || repo.description.length <= 10) missing.push('description');
@@ -278,6 +325,10 @@ function normalizeGraphqlNode(r) {
     .map((c) => c?.committedDate)
     .filter(Boolean);
   const ciStatus = r.defaultBranchRef?.target?.statusCheckRollup?.state ?? null;
+  const vulnCount = r.vulnerabilityAlerts?.totalCount ?? 0;
+  const hasBranchProtection = (r.branchProtectionRules?.totalCount ?? 0) > 0;
+  const hasSecurityMd = Boolean(r.securityMd?.byteSize > 0);
+  const hasCi = Boolean(ciStatus);
   const normalized = {
     name: sanitizeText(r.name, 120),
     full_name: sanitizeText(r.nameWithOwner, 200),
@@ -301,11 +352,19 @@ function normalizeGraphqlNode(r) {
     openPrs: r.pullRequests?.totalCount ?? 0,
     hasReadme: Boolean(r.readme?.byteSize > 0),
     ciStatus,
+    hasCi,
+    vulnCount,
+    hasBranchProtection,
+    hasSecurityMd,
+    latestRelease: r.latestRelease?.tagName
+      ? { tagName: sanitizeText(r.latestRelease.tagName, 60), publishedAt: r.latestRelease.publishedAt ?? '' }
+      : null,
     isStale: !r.isArchived && isStaleOver(r.pushedAt, 90),
     recentCommits
   };
   const readinessScore = scoreRepoReadiness(normalized);
-  return { ...normalized, readinessScore, missing: getMissingItems(normalized) };
+  const securityScore = scoreRepoSecurity(normalized);
+  return { ...normalized, readinessScore, securityScore, missing: getMissingItems(normalized) };
 }
 
 function applyTypeFilter(items, type = 'all') {
@@ -363,7 +422,11 @@ const VIEWER_REPOS_QUERY = `
           repositoryTopics(first: 8) { nodes { topic { name } } }
           issues(states: OPEN) { totalCount }
           pullRequests(states: OPEN) { totalCount }
+          vulnerabilityAlerts(states: OPEN) { totalCount }
+          branchProtectionRules(first: 1) { totalCount }
+          latestRelease { tagName publishedAt }
           readme: object(expression: "HEAD:README.md") { ... on Blob { byteSize } }
+          securityMd: object(expression: "HEAD:SECURITY.md") { ... on Blob { byteSize } }
           defaultBranchRef {
             name
             target {
@@ -471,13 +534,26 @@ export class GitHubRepos {
   async #fetchAllOwned({ refresh = false } = {}) {
     return this.#withCache('owned:all', refresh, async () => {
       if (this.#mock) {
-        const items = MOCK_OWNED_REPOS.map((r) => ({
-          ...r,
-          ciStatus: r.isArchived ? null : 'SUCCESS',
-          isStale: !r.isArchived && isStaleOver(r.pushed_at, 90),
-          readinessScore: scoreRepoReadiness(r),
-          missing: getMissingItems(r)
-        }));
+        const items = MOCK_OWNED_REPOS.map((r) => {
+          const ciStatus = r.isArchived ? null : 'SUCCESS';
+          const vulnCount = 0;
+          const hasBranchProtection = !r.isPrivate && !r.isArchived;
+          const hasSecurityMd = r.name === 'agy-forge';
+          const hasCi = Boolean(ciStatus);
+          const enriched = {
+            ...r,
+            ciStatus,
+            hasCi,
+            vulnCount,
+            hasBranchProtection,
+            hasSecurityMd,
+            latestRelease: r.name === 'agy-forge' ? { tagName: 'v0.2.0', publishedAt: '2026-11-28T00:00:00Z' } : null,
+            isStale: !r.isArchived && isStaleOver(r.pushed_at, 90),
+            readinessScore: scoreRepoReadiness(r),
+            missing: getMissingItems(r)
+          };
+          return { ...enriched, securityScore: scoreRepoSecurity(enriched) };
+        });
         return { owner: 'OxDurgeshxO', totalCount: items.length, items };
       }
 
@@ -529,14 +605,7 @@ export class GitHubRepos {
       filtered = filtered.filter((r) => (r.topics ?? []).some((x) => x.toLowerCase() === t));
     }
     if (query) {
-      const q = query.toLowerCase();
-      filtered = filtered.filter(
-        (r) =>
-          r.full_name.toLowerCase().includes(q) ||
-          r.name.toLowerCase().includes(q) ||
-          (r.description ?? '').toLowerCase().includes(q) ||
-          (r.topics ?? []).some((x) => x.toLowerCase().includes(q))
-      );
+      filtered = bm25RankRepos(filtered, query);
     }
     return { owner, totalCount, total: filtered.length, items: filtered };
   }
@@ -712,6 +781,180 @@ export class GitHubRepos {
       updatedAt
     };
   }
+
+  async getCiFailureLogs(fullName) {
+    if (!fullName || !REPO_SLUG_RE.test(fullName) || fullName.includes('..')) {
+      throw new Error('Invalid repository slug: expected owner/repo');
+    }
+    if (this.#mock) {
+      return {
+        fullName,
+        runId: 1001,
+        workflow: 'CI',
+        conclusion: 'failure',
+        url: `https://github.com/${fullName}/actions/runs/1001`,
+        excerpt: 'Mock CI failure log excerpt: AssertionError in tests/example.test.mjs'
+      };
+    }
+
+    const { stdout: listOut } = await this.#ghRunner([
+      'run', 'list', '--repo', fullName, '--status', 'failure', '--limit', '1',
+      '--json', 'databaseId,name,conclusion,createdAt,url'
+    ]);
+    const runs = JSON.parse(listOut || '[]');
+    if (!runs.length) {
+      return { fullName, runId: null, conclusion: 'none', excerpt: 'No failed GitHub Actions runs found.' };
+    }
+    const latest = runs[0];
+    let logOut = '';
+    try {
+      const res = await this.#ghRunner(['run', 'view', String(latest.databaseId), '--repo', fullName, '--log-failed']);
+      logOut = res.stdout ?? '';
+    } catch (err) {
+      logOut = err?.stdout || err?.message || 'Unable to fetch failed job logs.';
+    }
+    const cleaned = logOut.replace(/[\u0000-\u0008\u000B-\u001F\u007F]/g, ' ').trim();
+    const excerpt = cleaned.length > 3500 ? cleaned.slice(-3500) : cleaned;
+    return {
+      fullName,
+      runId: latest.databaseId,
+      workflow: sanitizeText(latest.name, 100),
+      conclusion: sanitizeText(latest.conclusion, 40),
+      createdAt: latest.createdAt ?? '',
+      url: latest.url ?? '',
+      excerpt
+    };
+  }
+}
+
+export async function detectLocalDrift(items = [], searchRoots = [], _gitRunner) {
+  const realRoots = [];
+  for (const r of searchRoots) {
+    try {
+      realRoots.push(fs.realpathSync(r));
+    } catch {}
+  }
+  const runGit = _gitRunner ?? ((cwd, args) => execFile('git', args, { cwd, shell: false, timeout: 4000 }));
+
+  return Promise.all(
+    items.map(async (repo) => {
+      if (!repo?.name || /[/\\]|\.\./.test(repo.name)) {
+        return { ...repo, driftStatus: 'uncloned' };
+      }
+      let repoDir = null;
+      for (const root of realRoots) {
+        const candidate = path.join(root, repo.name);
+        try {
+          const realCandidate = fs.realpathSync(candidate);
+          if (!realCandidate.startsWith(root + path.sep)) continue;
+          const gitStat = await fsp.stat(path.join(realCandidate, '.git'));
+          if (gitStat.isDirectory() || gitStat.isFile()) {
+            repoDir = realCandidate;
+            break;
+          }
+        } catch {}
+      }
+      if (!repoDir) return { ...repo, driftStatus: 'uncloned', dirtyCount: 0, ahead: 0, behind: 0 };
+
+      let dirtyCount = 0;
+      let ahead = 0;
+      let behind = 0;
+      let branch = '';
+      try {
+        const { stdout: stOut } = await runGit(repoDir, ['status', '--porcelain']);
+        dirtyCount = stOut.split(/\r?\n/).filter(Boolean).length;
+      } catch {}
+      try {
+        const { stdout: brOut } = await runGit(repoDir, ['branch', '--show-current']);
+        branch = sanitizeText(brOut, 80);
+      } catch {}
+      try {
+        const { stdout: revOut } = await runGit(repoDir, ['rev-list', '--left-right', '--count', 'HEAD...@{u}']);
+        const parts = revOut.trim().split(/\s+/);
+        ahead = Number(parts[0]) || 0;
+        behind = Number(parts[1]) || 0;
+      } catch {}
+
+      const tags = [];
+      if (dirtyCount > 0) tags.push('dirty');
+      if (ahead > 0) tags.push('ahead');
+      if (behind > 0) tags.push('behind');
+      const driftStatus = tags.length ? tags.join('+') : 'clean';
+      return { ...repo, localPath: repoDir, branch, dirtyCount, ahead, behind, driftStatus };
+    })
+  );
+}
+
+const SCAFFOLD_TEMPLATES = {
+  'LICENSE': () => `MIT License\n\nCopyright (c) ${new Date().getFullYear()} OxDurgeshxO\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the "Software"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND.\n`,
+  'SECURITY.md': (slug) => `# Security Policy\n\n## Reporting a Vulnerability\n\nPlease report security vulnerabilities for \`${slug}\` privately via GitHub Security Advisories.\n`,
+  'README.md': (slug) => `# ${slug.split('/')[1] || slug}\n\nRepository overview and setup instructions.\n`,
+  '.github/workflows/ci.yml': () => `name: CI\n\non:\n  push:\n    branches: [main]\n  pull_request:\n    branches: [main]\n\npermissions:\n  contents: read\n\njobs:\n  verify:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-node@v4\n        with:\n          node-version: "22"\n      - run: npm ci\n      - run: npm test\n`
+};
+
+export async function scaffoldRepoHygiene({ fullName, files = [], searchRoots = [], overwrite = false, confirm = false } = {}) {
+  if (confirm !== true) {
+    throw new Error('Confirmation required: pass confirm=true to scaffold repository hygiene files');
+  }
+  if (!fullName || !REPO_SLUG_RE.test(fullName) || fullName.includes('..')) {
+    throw new Error('Invalid repository slug: expected owner/repo');
+  }
+  const repoName = fullName.split('/')[1];
+  const allowed = files.filter((f) => Object.prototype.hasOwnProperty.call(SCAFFOLD_TEMPLATES, f));
+  if (!allowed.length) throw new Error('No supported hygiene files specified');
+
+  let repoDir = null;
+  for (const r of searchRoots) {
+    try {
+      const realRoot = fs.realpathSync(r);
+      const candidate = fs.realpathSync(path.join(realRoot, repoName));
+      if (!candidate.startsWith(realRoot + path.sep)) continue;
+      await fsp.stat(path.join(candidate, '.git'));
+      repoDir = candidate;
+      break;
+    } catch {}
+  }
+  if (!repoDir) throw new Error(`Local clone not found for ${fullName}`);
+
+  const written = [];
+  const skipped = [];
+  for (const rel of allowed) {
+    const dest = path.resolve(repoDir, rel);
+    if (!dest.startsWith(repoDir + path.sep)) throw new Error('Path traversal rejected');
+    if (!overwrite && fs.existsSync(dest)) {
+      skipped.push(rel);
+      continue;
+    }
+    await fsp.mkdir(path.dirname(dest), { recursive: true });
+    await fsp.writeFile(dest, SCAFFOLD_TEMPLATES[rel](fullName), 'utf8');
+    written.push(rel);
+  }
+  return { ok: true, fullName, repoDir, written, skipped };
+}
+
+export async function generateProfileShowcase(reposClient, { owner = 'OxDurgeshxO', refresh = false } = {}) {
+  const [audit, summary] = await Promise.all([
+    reposClient.auditPortfolio({ owner, includeForks: false, refresh }),
+    reposClient.languageSummary({ refresh })
+  ]);
+  const featured = audit.repos
+    .filter((r) => !r.isPrivate && !r.isArchived)
+    .sort((a, b) => (b.stargazers_count - a.stargazers_count) || (b.readinessScore - a.readinessScore))
+    .slice(0, 8);
+
+  const langLine = summary.languages.slice(0, 6).map((l) => `${l.language} (${l.count})`).join(' · ');
+  const lines = [
+    `# ${owner} — Featured Projects`,
+    '',
+    `- **Owned Repositories**: ${summary.totalRepos} (${summary.publicCount} Public · ${summary.privateCount} Private)`,
+    `- **Portfolio Avg Readiness**: ${audit.averageReadiness}/10`,
+    `- **Top Languages**: ${langLine}`,
+    '',
+    '| Project | Language | Stars | Readiness | License |',
+    '|---|---|---:|---:|---|',
+    ...featured.map((r) => `| [${r.name}](https://github.com/${r.full_name}) | ${r.language ?? '—'} | ${r.stargazers_count} | ${r.readinessScore}/10 | ${r.license ?? '—'} |`)
+  ];
+  return { owner, featuredCount: featured.length, markdown: lines.join('\n') + '\n' };
 }
 
 export async function loadRepoTrendHistory({ filename = 'repos-history.jsonl', dataRoot } = {}) {

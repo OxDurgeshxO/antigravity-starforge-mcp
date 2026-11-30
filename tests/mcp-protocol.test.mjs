@@ -86,10 +86,10 @@ describe('MCP Protocol & SEP-1865 live stdio verification', () => {
     client.notify('notifications/initialized', {});
   });
 
-  it('lists all 9 tools with expected metadata and app-only visibility', async () => {
+  it('lists all 13 tools with expected metadata and app-only visibility', async () => {
     const res = await client.request(2, 'tools/list', {});
     const tools = res.result?.tools ?? [];
-    assert.equal(tools.length, 9);
+    assert.equal(tools.length, 13);
 
     const openTool = tools.find((t) => t.name === 'open_repos_workbench');
     assert.ok(openTool, 'missing open_repos_workbench');
@@ -100,11 +100,9 @@ describe('MCP Protocol & SEP-1865 live stdio verification', () => {
     assert.ok(saveTool, 'missing app_save_repo_triage');
     assert.deepEqual(saveTool._meta?.ui?.visibility, ['app']);
 
-    const deltaTool = tools.find((t) => t.name === 'repos_daily_delta');
-    assert.ok(deltaTool, 'missing repos_daily_delta');
-
-    const updateTool = tools.find((t) => t.name === 'repo_update_metadata');
-    assert.ok(updateTool, 'missing repo_update_metadata');
+    for (const expected of ['repos_daily_delta', 'repo_update_metadata', 'repos_local_drift', 'repo_get_ci_logs', 'repo_scaffold_hygiene', 'repo_generate_profile_showcase']) {
+      assert.ok(tools.some((t) => t.name === expected), `missing ${expected}`);
+    }
   });
 
   it('lists and reads SEP-1865 ui://repoforge/workbench.html HTML resource under 10 MiB', async () => {
@@ -147,6 +145,18 @@ describe('MCP Protocol & SEP-1865 live stdio verification', () => {
       arguments: { fullName: 'OxDurgeshxO/agy-forge', description: 'Updated CLI', confirm: true }
     });
     assert.equal(updOk.result?.structuredContent?.ok, true);
+
+    const showcase = await client.request(16, 'tools/call', { name: 'repo_generate_profile_showcase', arguments: {} });
+    assert.ok(showcase.result?.structuredContent?.markdown?.includes('agy-forge'));
+
+    const ciLogs = await client.request(17, 'tools/call', { name: 'repo_get_ci_logs', arguments: { fullName: 'OxDurgeshxO/agy-forge' } });
+    assert.equal(ciLogs.result?.structuredContent?.runId, 1001);
+
+    const scaffGuard = await client.request(18, 'tools/call', {
+      name: 'repo_scaffold_hygiene',
+      arguments: { fullName: 'OxDurgeshxO/agy-forge', files: ['SECURITY.md'] }
+    });
+    assert.equal(scaffGuard.result?.isError, true);
   });
 
   it('calls repos_list_all, repos_audit_portfolio, repos_language_summary, and open_repos_workbench with {} and refresh=true', async () => {

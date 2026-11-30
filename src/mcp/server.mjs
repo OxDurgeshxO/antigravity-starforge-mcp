@@ -11,7 +11,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { registerAppTool, registerAppResource, RESOURCE_MIME_TYPE } from '@modelcontextprotocol/ext-apps/server';
 import { z } from 'zod';
-import { GitHubRepos, saveRepoTriageDraft, loadRepoTriageDraft, loadRepoTrendHistory, attachLocalReadmeUris } from '../core/github-repos.mjs';
+import { GitHubRepos, saveRepoTriageDraft, loadRepoTriageDraft, loadRepoTrendHistory, attachLocalReadmeUris, detectLocalDrift, scaffoldRepoHygiene, generateProfileShowcase } from '../core/github-repos.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BUNDLED_MODE = path.basename(__dirname) === 'dist';
@@ -40,13 +40,13 @@ export function createRepoforgeServer(reposClient = new GitHubRepos()) {
   const server = new McpServer(
     {
       name: 'antigravity-repoforge-mcp',
-      version: '0.2.0'
+      version: '0.3.0'
     },
     {
       instructions: [
         'RepoForge GitHub All-Repositories & Portfolio Intelligence MCP server (`ui://repoforge/workbench.html`).',
-        '- Read-only discovery tools: `repos_list_all`, `repos_search`, `repos_get_details`, `repos_audit_portfolio`, `repos_language_summary`, `repos_daily_delta`.',
-        '- Guarded write tool (requires confirm=true): `repo_update_metadata`.',
+        '- Read-only discovery tools: `repos_list_all`, `repos_search`, `repos_get_details`, `repos_audit_portfolio`, `repos_language_summary`, `repos_daily_delta`, `repos_local_drift`, `repo_get_ci_logs`, `repo_generate_profile_showcase`.',
+        '- Guarded write tools (require confirm=true): `repo_update_metadata`, `repo_scaffold_hygiene`.',
         '- Launch visual SEP-1865 workbench with `open_repos_workbench` (`{}` empty input supported, restores saved triage tags).',
         '- App-only `app_save_repo_triage` is reserved for UI iframe calls and writes strictly inside `scratch/`.',
         '- Auth uses `GITHUB_TOKEN` env var or authenticated `gh`; set `REPOFORGE_MOCK=1` for deterministic offline mock mode.'
@@ -255,7 +255,8 @@ export function createRepoforgeServer(reposClient = new GitHubRepos()) {
         loadRepoTriageDraft({ scratchRoot: SCRATCH_DIR }).catch(() => ({ decisions: [] })),
         loadRepoTrendHistory({ dataRoot }).catch(() => ({ entries: [], readinessDelta: 0 }))
       ]);
-      const itemsWithLocal = await attachLocalReadmeUris(listing.items, [localScratchRoot]);
+      const withReadme = await attachLocalReadmeUris(listing.items, [localScratchRoot]);
+      const itemsWithLocal = await detectLocalDrift(withReadme, [localScratchRoot]);
       const payload = {
         mode: mode ?? 'audit',
         type: type ?? 'all',
@@ -327,6 +328,119 @@ export function createRepoforgeServer(reposClient = new GitHubRepos()) {
         confirm: Boolean(confirm)
       });
       return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }], structuredContent: data };
+    }
+  );
+
+  // 9. Local git drift detector
+  server.registerTool(
+    'repos_local_drift',
+    {
+      title: 'Detect Local vs GitHub Drift',
+      description: 'Compare owned GitHub repositories against local clones under workspace roots for dirty files, ahead/behind commits, and uncloned status.',
+      inputSchema: z.object({
+        refresh: z.boolean().optional()
+      }),
+      annotations: { readOnlyHint: true }
+    },
+    async ({ refresh } = {}) => {
+      const localScratchRoot = path.join(os.homedir(), '.gemini', 'antigravity', 'scratch');
+      const listing = await reposClient.listAll({ perPage: 200, refresh: Boolean(refresh) });
+      const drifted = await detectLocalDrift(listing.items, [localScratchRoot]);
+      const summary = {
+        total: drifted.length,
+        cloned: drifted.filter((r) => r.driftStatus !== 'uncloned').length,
+        dirtyOrAhead: drifted.filter((r) => r.dirtyCount > 0 || r.ahead > 0 || r.behind > 0).map((r) => ({
+          full_name: r.full_name,
+          driftStatus: r.driftStatus,
+          dirtyCount: r.dirtyCount,
+          ahead: r.ahead,
+          behind: r.behind
+        }))
+      };
+      return { content: [{ type: 'text', text: JSON.stringify(summary, null, 2) }], structuredContent: summary };
+    }
+  );
+
+  // 10. CI failure log inspector
+  registerAppTool(
+    server,
+    'repo_get_ci_logs',
+    {
+      title: 'Inspect Failed CI Run Logs',
+      description: 'Fetch latest failed GitHub Actions workflow run log excerpt for an owner/repo slug.',
+      inputSchema: z.object({
+        fullName: z.string().min(3)
+      }),
+      annotations: { readOnlyHint: true },
+      _meta: {
+        ui: {
+          resourceUri: APP_URI,
+          visibility: ['model', 'app']
+        }
+      }
+    },
+    async ({ fullName }) => {
+      const data = await reposClient.getCiFailureLogs(fullName);
+      return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }], structuredContent: data };
+    }
+  );
+
+  // 11. Guarded local hygiene scaffolder
+  registerAppTool(
+    server,
+    'repo_scaffold_hygiene',
+    {
+      title: 'Scaffold Missing Hygiene Files',
+      description: 'Create missing LICENSE, SECURITY.md, README.md, or .github/workflows/ci.yml in an existing local clone. Requires confirm=true.',
+      inputSchema: z.object({
+        fullName: z.string().min(3),
+        files: z.array(z.enum(['LICENSE', 'SECURITY.md', 'README.md', '.github/workflows/ci.yml'])).min(1),
+        overwrite: z.boolean().optional(),
+        confirm: z.boolean().optional()
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false },
+      _meta: {
+        ui: {
+          resourceUri: APP_URI,
+          visibility: ['model', 'app']
+        }
+      }
+    },
+    async ({ fullName, files, overwrite, confirm }) => {
+      const localScratchRoot = path.join(os.homedir(), '.gemini', 'antigravity', 'scratch');
+      const data = await scaffoldRepoHygiene({
+        fullName,
+        files,
+        searchRoots: [localScratchRoot],
+        overwrite: Boolean(overwrite),
+        confirm: Boolean(confirm)
+      });
+      return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }], structuredContent: data };
+    }
+  );
+
+  // 12. Profile README showcase generator
+  registerAppTool(
+    server,
+    'repo_generate_profile_showcase',
+    {
+      title: 'Generate Profile README Showcase',
+      description: 'Build an up-to-date Markdown showcase of featured public non-fork repositories, languages, and readiness stats.',
+      inputSchema: z.object({
+        owner: z.string().min(1).optional(),
+        refresh: z.boolean().optional()
+      }),
+      annotations: { readOnlyHint: true },
+      _meta: {
+        ui: {
+          resourceUri: APP_URI,
+          visibility: ['model', 'app']
+        }
+      }
+    },
+    async ({ owner, refresh } = {}) => {
+      const data = await generateProfileShowcase(reposClient, { owner: owner ?? 'OxDurgeshxO', refresh: Boolean(refresh) });
+      return { content: [{ type: 'text', text: data.markdown }], structuredContent: data };
     }
   );
 

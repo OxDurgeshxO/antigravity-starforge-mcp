@@ -30,6 +30,14 @@ interface OwnedRepo {
   openPrs?: number;
   diskUsageKb?: number;
   ciStatus?: string | null;
+  vulnCount?: number;
+  securityScore?: number;
+  hasSecurityMd?: boolean;
+  latestRelease?: { tagName: string; publishedAt: string } | null;
+  driftStatus?: string;
+  dirtyCount?: number;
+  ahead?: number;
+  behind?: number;
   isStale?: boolean;
   pushed_at?: string;
   readinessScore?: number;
@@ -48,10 +56,11 @@ interface Decision {
   note?: string;
 }
 
-const app = new App({ name: 'RepoForge', version: '0.2.0' }, {});
+const app = new App({ name: 'RepoForge', version: '0.3.0' }, {});
 const DAILY_MS = 24 * 60 * 60 * 1000;
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const ACTIONS: RepoAction[] = ['keep', 'polish', 'archive', 'remove'];
+const SCAFFOLD_FILES = ['LICENSE', 'SECURITY.md', 'README.md', '.github/workflows/ci.yml'] as const;
 
 let allRepos: OwnedRepo[] = [];
 let activeMode: RepoMode = 'audit';
@@ -63,6 +72,8 @@ let selectedIndex = -1;
 let renderedRepos: OwnedRepo[] = [];
 let activeNoteRepo: string | null = null;
 let activeEditRepo: string | null = null;
+let activeScaffoldRepo: string | null = null;
+let showcaseMd = '';
 const checkedRepos = new Set<string>();
 const decisions = new Map<string, Decision>();
 
@@ -85,6 +96,11 @@ const els = {
   bulkAction: () => document.getElementById('bulk-action') as HTMLSelectElement,
   bulkApply: () => document.getElementById('bulk-apply') as HTMLButtonElement,
   bulkSend: () => document.getElementById('bulk-send') as HTMLButtonElement,
+  showcaseBtn: () => document.getElementById('showcase-btn') as HTMLButtonElement,
+  showcaseBox: () => document.getElementById('showcase-box')!,
+  showcasePre: () => document.getElementById('showcase-pre')!,
+  showcaseSend: () => document.getElementById('showcase-send') as HTMLButtonElement,
+  showcaseClose: () => document.getElementById('showcase-close') as HTMLButtonElement,
   repoList: () => document.getElementById('repo-list')!,
   sendSummaryBtn: () => document.getElementById('send-summary') as HTMLButtonElement,
   saveBtn: () => document.getElementById('save-draft') as HTMLButtonElement,
@@ -209,8 +225,18 @@ function saveNote(fullName: string, noteText: string) {
   void persistDraft();
 }
 
+function scoreMatch(repo: OwnedRepo, q: string, terms: string[]): number {
+  const hay = `${repo.name} ${repo.full_name} ${repo.description ?? ''} ${repo.language ?? ''} ${(repo.topics ?? []).join(' ')} ${decisions.get(repo.full_name)?.note ?? ''}`.toLowerCase();
+  let score = hay.includes(q) ? 5 : 0;
+  for (const t of terms) {
+    if (hay.includes(t)) score += 1;
+  }
+  return score;
+}
+
 function getFilteredSortedRepos(): OwnedRepo[] {
   const q = els.search().value.trim().toLowerCase();
+  const terms = q ? q.split(/[^a-z0-9]+/).filter(Boolean) : [];
   const type = els.typeFilter().value;
   const lang = els.langFilter().value;
   const status = els.statusFilter().value;
@@ -231,13 +257,13 @@ function getFilteredSortedRepos(): OwnedRepo[] {
     if (status === 'untriaged' && act) return false;
     if (['keep', 'polish', 'archive', 'remove'].includes(status) && act !== status) return false;
 
-    if (q) {
-      const hay = `${r.name} ${r.full_name} ${r.description ?? ''} ${(r.topics ?? []).join(' ')} ${decisions.get(r.full_name)?.note ?? ''}`.toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
+    if (q && scoreMatch(r, q, terms) === 0) return false;
     return true;
   });
 
+  if (q) {
+    return filtered.sort((a, b) => scoreMatch(b, q, terms) - scoreMatch(a, q, terms));
+  }
   return filtered.sort((a, b) => {
     if (sort === 'name') return a.name.toLowerCase().localeCompare(b.name.toLowerCase());
     if (sort === 'stars') return (b.stargazers_count ?? 0) - (a.stargazers_count ?? 0);
@@ -345,12 +371,51 @@ function render() {
       p.textContent = 'Stale >90d';
       titleRow.appendChild(p);
     }
+    if (repo.latestRelease?.tagName) {
+      const rel = document.createElement('span');
+      rel.className = 'pill';
+      rel.textContent = repo.latestRelease.tagName;
+      titleRow.appendChild(rel);
+    }
+
     if (repo.ciStatus) {
-      const ci = document.createElement('span');
       const ok = repo.ciStatus === 'SUCCESS';
-      ci.className = `pill ${ok ? 'ci-pass' : 'ci-fail'}`;
-      ci.textContent = `CI: ${repo.ciStatus}`;
-      titleRow.appendChild(ci);
+      if (ok) {
+        const ci = document.createElement('span');
+        ci.className = 'pill ci-pass';
+        ci.textContent = 'CI: PASS';
+        titleRow.appendChild(ci);
+      } else {
+        const ciBtn = document.createElement('button');
+        ciBtn.type = 'button';
+        ciBtn.className = 'pill ci-fail';
+        ciBtn.style.background = 'transparent';
+        ciBtn.style.cursor = 'pointer';
+        ciBtn.textContent = `CI: ${repo.ciStatus}`;
+        ciBtn.title = 'Inspect latest failed CI logs';
+        ciBtn.addEventListener('click', async (ev) => {
+          ev.stopPropagation();
+          setStatus(`Fetching CI logs for ${repo.full_name}…`);
+          try {
+            const res = await app.callServerTool({
+              name: 'repo_get_ci_logs',
+              arguments: { fullName: repo.full_name }
+            });
+            const sc = (res as any)?.structuredContent;
+            if (canMessage && sc?.excerpt) {
+              await app.sendMessage({
+                role: 'user',
+                content: [{ type: 'text', text: `Debug CI failure on ${repo.full_name} (run ${sc.runId}):\n\n${sc.excerpt}` }]
+              });
+            } else {
+              setStatus(sc?.excerpt ? sc.excerpt.slice(0, 180) : 'No failed CI logs.');
+            }
+          } catch (err: any) {
+            setStatus(`CI log error: ${err?.message ?? String(err)}`);
+          }
+        });
+        titleRow.appendChild(ciBtn);
+      }
     }
 
     const score = repo.readinessScore ?? 0;
@@ -358,6 +423,29 @@ function render() {
     scorePill.className = `pill ${score >= 10 ? 'score-ok' : 'score-gap'}`;
     scorePill.textContent = `${score}/10`;
     titleRow.appendChild(scorePill);
+
+    if (typeof repo.securityScore === 'number') {
+      const secPill = document.createElement('span');
+      secPill.className = `pill ${repo.securityScore >= 8 ? 'score-ok' : 'score-gap'}`;
+      secPill.textContent = `Sec ${repo.securityScore}/10`;
+      titleRow.appendChild(secPill);
+    }
+    if ((repo.vulnCount ?? 0) > 0) {
+      const vp = document.createElement('span');
+      vp.className = 'pill archived';
+      vp.textContent = `Vulns ${repo.vulnCount}`;
+      titleRow.appendChild(vp);
+    }
+
+    if (repo.driftStatus && repo.driftStatus !== 'uncloned') {
+      const dp = document.createElement('span');
+      dp.className = `pill ${repo.driftStatus === 'clean' ? 'drift-ok' : 'drift-warn'}`;
+      const detail = repo.driftStatus === 'clean'
+        ? 'Local: clean'
+        : `Local: ${repo.driftStatus}${repo.ahead ? ` ↑${repo.ahead}` : ''}${repo.dirtyCount ? ` (${repo.dirtyCount}M)` : ''}`;
+      dp.textContent = detail;
+      titleRow.appendChild(dp);
+    }
 
     info.appendChild(titleRow);
 
@@ -450,6 +538,7 @@ function render() {
       ev.stopPropagation();
       activeNoteRepo = activeNoteRepo === repo.full_name ? null : repo.full_name;
       activeEditRepo = null;
+      activeScaffoldRepo = null;
       render();
     });
     actions.appendChild(noteBtn);
@@ -462,9 +551,25 @@ function render() {
       ev.stopPropagation();
       activeEditRepo = activeEditRepo === repo.full_name ? null : repo.full_name;
       activeNoteRepo = null;
+      activeScaffoldRepo = null;
       render();
     });
     actions.appendChild(editBtn);
+
+    if (repo.driftStatus && repo.driftStatus !== 'uncloned') {
+      const scaffBtn = document.createElement('button');
+      scaffBtn.type = 'button';
+      scaffBtn.className = 'btn fix-btn';
+      scaffBtn.textContent = 'Scaffold';
+      scaffBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        activeScaffoldRepo = activeScaffoldRepo === repo.full_name ? null : repo.full_name;
+        activeNoteRepo = null;
+        activeEditRepo = null;
+        render();
+      });
+      actions.appendChild(scaffBtn);
+    }
 
     if (repo.localReadmeUri) {
       const readmeBtn = document.createElement('button');
@@ -616,6 +721,66 @@ function render() {
       card.appendChild(panel);
     }
 
+    if (activeScaffoldRepo === repo.full_name) {
+      const panel = document.createElement('div');
+      panel.className = 'inline-panel';
+      const chosen = new Map<string, HTMLInputElement>();
+      for (const f of SCAFFOLD_FILES) {
+        const lbl = document.createElement('label');
+        lbl.className = 'chk-lbl';
+        const chk = document.createElement('input');
+        chk.type = 'checkbox';
+        chk.checked = (f === 'SECURITY.md' && !repo.hasSecurityMd) || (f === 'LICENSE' && !repo.license);
+        chk.addEventListener('click', (ev) => ev.stopPropagation());
+        chosen.set(f, chk);
+        lbl.appendChild(chk);
+        lbl.appendChild(document.createTextNode(f));
+        panel.appendChild(lbl);
+      }
+
+      const confirmBtn = document.createElement('button');
+      confirmBtn.type = 'button';
+      confirmBtn.className = 'btn keep active';
+      confirmBtn.textContent = 'Confirm Scaffold';
+      confirmBtn.addEventListener('click', async (ev) => {
+        ev.stopPropagation();
+        const files = [...chosen.entries()].filter(([, el]) => el.checked).map(([f]) => f);
+        if (!files.length) {
+          setStatus('Select at least one hygiene file to scaffold.');
+          return;
+        }
+        confirmBtn.disabled = true;
+        try {
+          const res = await app.callServerTool({
+            name: 'repo_scaffold_hygiene',
+            arguments: { fullName: repo.full_name, files, confirm: true }
+          });
+          const sc = (res as any)?.structuredContent;
+          activeScaffoldRepo = null;
+          setStatus(`Scaffolded ${sc?.written?.join(', ') || 'none'} (skipped existing: ${sc?.skipped?.join(', ') || 'none'})`);
+          render();
+        } catch (err: any) {
+          setStatus(`Scaffold error: ${err?.message ?? String(err)}`);
+        } finally {
+          confirmBtn.disabled = false;
+        }
+      });
+
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'btn';
+      cancelBtn.textContent = 'Cancel';
+      cancelBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        activeScaffoldRepo = null;
+        render();
+      });
+
+      panel.appendChild(confirmBtn);
+      panel.appendChild(cancelBtn);
+      card.appendChild(panel);
+    }
+
     container.appendChild(card);
   });
 }
@@ -738,6 +903,32 @@ async function init() {
     });
   });
 
+  els.showcaseBtn().addEventListener('click', async () => {
+    setStatus('Generating Profile README Showcase…');
+    try {
+      const res = await app.callServerTool({ name: 'repo_generate_profile_showcase', arguments: {} });
+      const sc = (res as any)?.structuredContent;
+      showcaseMd = sc?.markdown ?? (res as any)?.content?.[0]?.text ?? '';
+      els.showcasePre().textContent = showcaseMd;
+      els.showcaseBox().classList.add('open');
+      setStatus('Profile README Showcase ready.');
+    } catch (err: any) {
+      setStatus(`Showcase error: ${err?.message ?? String(err)}`);
+    }
+  });
+
+  els.showcaseClose().addEventListener('click', () => {
+    els.showcaseBox().classList.remove('open');
+  });
+
+  els.showcaseSend().addEventListener('click', async () => {
+    if (!showcaseMd || !canMessage) return;
+    await app.sendMessage({
+      role: 'user',
+      content: [{ type: 'text', text: `Review generated Profile README Showcase:\n\n${showcaseMd}` }]
+    });
+  });
+
   els.modeBtn().addEventListener('click', () => {
     activeMode = activeMode === 'audit' ? 'triage' : 'audit';
     els.modeBtn().textContent = activeMode === 'audit' ? 'Mode: Portfolio Audit' : 'Mode: Repo Triage';
@@ -797,6 +988,7 @@ async function init() {
   if (!canMessage) {
     els.sendSummaryBtn().hidden = true;
     els.bulkSend().hidden = true;
+    els.showcaseSend().hidden = true;
   }
 }
 

@@ -63,6 +63,11 @@
   .btn.remove.active { background: var(--remove); color: #0c1219; border-color: var(--remove); }
   .btn.fix-btn { border-color: var(--polish); color: var(--polish); }
   .btn.edit-btn { border-color: var(--accent); color: var(--accent); }
+  .pill.drift-warn { border-color: #d29922; color: #d29922; }
+  .pill.drift-ok { border-color: #3fb950; color: #3fb950; }
+  .showcase-box { margin: 8px 16px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; display: none; flex-direction: column; gap: 8px; }
+  .showcase-box.open { display: flex; }
+  .showcase-pre { white-space: pre-wrap; font-family: ui-monospace, monospace; font-size: 11px; color: var(--text); max-height: 220px; overflow: auto; }
   .inline-panel { border-top: 1px solid var(--border); padding-top: 8px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
   .chk-lbl { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--muted); }
   .save-bar { position: fixed; bottom: 0; left: 0; right: 0; background: var(--surface); border-top: 1px solid var(--border); padding: 8px 16px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
@@ -124,6 +129,17 @@
   </select>
   <button type="button" id="bulk-apply" class="btn">Apply to Selected</button>
   <button type="button" id="bulk-send" class="btn">Send Selected to Chat</button>
+  <button type="button" id="showcase-btn" class="btn">Profile Showcase</button>
+</div>
+<div class="showcase-box" id="showcase-box">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+    <strong>Profile README Showcase</strong>
+    <div style="display:flex;gap:6px;">
+      <button type="button" id="showcase-send" class="btn edit-btn">Send to Chat</button>
+      <button type="button" id="showcase-close" class="btn">Close</button>
+    </div>
+  </div>
+  <pre class="showcase-pre" id="showcase-pre"></pre>
 </div>
 <div class="status"><span id="status">Connecting to Antigravity MCP host…</span><span id="tag-summary"></span></div>
 <main class="repo-list" id="repo-list"><div class="loading">Awaiting tool result…</div></main>

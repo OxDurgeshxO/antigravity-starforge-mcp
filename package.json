@@ -1,6 +1,6 @@
 {
   "name": "antigravity-repoforge-mcp",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "MCP server for all GitHub repositories (public, private, forks, archived, templates) & Portfolio Intelligence with SEP-1865 ui:// Workbench",
   "type": "module",
   "engines": { "node": ">=20" },
