@@ -43,6 +43,7 @@
   .pill { border: 1px solid var(--border); border-radius: 999px; padding: 1px 6px; font-size: 10px; color: var(--muted); }
   .pill.warn { border-color: var(--explore); color: var(--explore); }
   .pill.danger { border-color: var(--archive); color: var(--archive); }
+  .pill.release { border-color: var(--keep); color: var(--keep); }
   .repo-desc { color: var(--muted); font-size: 12px; margin-top: 3px; }
   .repo-note { color: var(--accent); font-size: 11px; margin-top: 4px; }
   .repo-meta { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 6px; font-size: 11px; color: var(--muted); }
@@ -75,6 +76,7 @@
   <select id="lang-filter" aria-label="Filter by language"><option value="">All Languages</option></select>
   <select id="triage-filter" aria-label="Filter by triage status">
     <option value="">All Status</option>
+    <option value="releases">Recent Releases (30d)</option>
     <option value="untriaged">Untriaged</option>
     <option value="keep">Keep</option>
     <option value="explore">Explore</option>

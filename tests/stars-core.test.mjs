@@ -11,6 +11,8 @@ import {
   GitHubStars,
   sanitizeText,
   scoreRepoReadiness,
+  bm25RankStars,
+  suggestStarLists,
   saveTriageDraft,
   loadTriageDraft,
   computeStarSnapshotDelta,
@@ -175,6 +177,21 @@ describe('GitHubStars — portfolio audit & readiness score', () => {
     assert.equal(scoreRepoReadiness({ description: 'Good project description', hasReadme: true, licenseInfo: { spdxId: 'MIT' }, primaryLanguage: { name: 'TS' }, isArchived: false }), 10);
     assert.equal(scoreRepoReadiness({ description: 'x', hasReadme: false, isArchived: true }), 0);
     assert.equal(sanitizeText('abc\x07\x1bdef'), 'abc  def');
+  });
+
+  it('ranks stars via BM25, builds Release Radar, and suggests Star Lists for untagged repos', async () => {
+    const gs = new GitHubStars({ _mock: true });
+    const radar = await gs.getReleaseRadar({ days: 30 });
+    assert.ok(radar.releases.length >= 1);
+    assert.ok(radar.releases[0].latestRelease.tagName);
+
+    const all = (await gs.listAllStarred()).items;
+    const ranked = bm25RankStars(all, 'fast js bundler');
+    assert.equal(ranked[0].full_name, 'evanw/esbuild');
+
+    const lists = (await gs.listCollections()).lists;
+    const suggestions = suggestStarLists(all, lists);
+    assert.ok(suggestions.some((s) => s.full_name === 'evanw/esbuild' && s.suggestedLists.length >= 1));
   });
 });
 

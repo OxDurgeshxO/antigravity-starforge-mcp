@@ -1,6 +1,6 @@
 {
   "name": "antigravity-starforge-mcp",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "MCP server for GitHub Stars & Portfolio triage with SEP-1865 ui:// Workbench",
   "type": "module",
   "engines": { "node": ">=20" },

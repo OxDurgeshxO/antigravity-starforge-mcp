@@ -84,11 +84,11 @@ class LRUCache {
 
 export const MOCK_LISTS = [
   { id: 'list_1', name: 'skills', description: 'Agentic skills and MCP references', isPrivate: false, itemCount: 2, items: [
-    { full_name: 'modelcontextprotocol/servers', language: 'TypeScript', topics: ['mcp', 'ai'], stargazers_count: 5000, description: 'Official MCP servers', html_url: 'https://github.com/modelcontextprotocol/servers', pushed_at: '2026-11-20T00:00:00Z' },
-    { full_name: 'github/github-mcp-server', language: 'Go', topics: ['mcp', 'github'], stargazers_count: 14000, description: 'GitHub MCP Server', html_url: 'https://github.com/github/github-mcp-server', pushed_at: '2026-11-21T00:00:00Z' }
+    { full_name: 'modelcontextprotocol/servers', language: 'TypeScript', topics: ['mcp', 'ai'], stargazers_count: 5000, description: 'Official MCP servers', html_url: 'https://github.com/modelcontextprotocol/servers', pushed_at: '2026-11-20T00:00:00Z', latestRelease: null },
+    { full_name: 'github/github-mcp-server', language: 'Go', topics: ['mcp', 'github'], stargazers_count: 14000, description: 'GitHub MCP Server', html_url: 'https://github.com/github/github-mcp-server', pushed_at: '2026-11-21T00:00:00Z', latestRelease: { tagName: 'v1.4.0', publishedAt: new Date().toISOString() } }
   ]},
   { id: 'list_2', name: '26nov', description: 'Chrome extension & design extractors', isPrivate: false, itemCount: 1, items: [
-    { full_name: 'Manavarya09/design-extract', language: 'JavaScript', topics: ['chrome-extension', 'design-tokens'], stargazers_count: 1200, description: 'Design system extractor extension', html_url: 'https://github.com/Manavarya09/design-extract', pushed_at: '2026-11-26T00:00:00Z' }
+    { full_name: 'Manavarya09/design-extract', language: 'JavaScript', topics: ['chrome-extension', 'design-tokens'], stargazers_count: 1200, description: 'Design system extractor extension', html_url: 'https://github.com/Manavarya09/design-extract', pushed_at: '2026-11-26T00:00:00Z', latestRelease: null }
   ]},
   { id: 'list_3', name: 'TO BE REMOVED', description: 'Empty cleanup bucket', isPrivate: true, itemCount: 0, items: [] }
 ];
@@ -96,7 +96,7 @@ export const MOCK_LISTS = [
 export const MOCK_REPOS = [
   ...MOCK_LISTS[0].items.map((r, i) => ({ id: i + 1, listName: 'skills', ...r })),
   ...MOCK_LISTS[1].items.map((r, i) => ({ id: i + 10, listName: '26nov', ...r })),
-  { id: 20, listName: null, full_name: 'evanw/esbuild', language: 'Go', topics: ['bundler', 'build'], stargazers_count: 38000, description: 'Fast JS bundler', html_url: 'https://github.com/evanw/esbuild', pushed_at: '2026-11-18T00:00:00Z' }
+  { id: 20, listName: null, full_name: 'evanw/esbuild', language: 'Go', topics: ['bundler', 'build', 'cli'], stargazers_count: 38000, description: 'Fast JS bundler', html_url: 'https://github.com/evanw/esbuild', pushed_at: '2026-11-18T00:00:00Z', latestRelease: { tagName: 'v0.28.2', publishedAt: new Date(Date.now() - 2 * DAY_MS).toISOString() } }
 ];
 
 export const MOCK_OWNED_REPOS = [
@@ -105,6 +105,77 @@ export const MOCK_OWNED_REPOS = [
   { name: 'ROLEFIT', isPrivate: true, isArchived: true, isFork: false, stargazers_count: 0, description: 'Duplicate archived trial', primaryLanguage: { name: 'TypeScript' }, licenseInfo: null, pushedAt: '2026-09-09T09:55:52Z', hasReadme: false },
   { name: 'composio', isPrivate: false, isArchived: false, isFork: true, stargazers_count: 0, description: 'Fork', primaryLanguage: { name: 'Python' }, licenseInfo: { spdxId: 'MIT' }, pushedAt: '2026-11-18T10:06:37Z', hasReadme: true }
 ];
+
+/** Zero-dependency BM25 + substring ranking over starred repo metadata */
+export function bm25RankStars(items = [], query = '') {
+  const q = String(query).trim().toLowerCase();
+  if (!q) return items;
+  const terms = q.split(/[^a-z0-9]+/).filter(Boolean);
+  if (!terms.length) return items;
+
+  const docs = items.map((r) => {
+    const text = `${r.full_name} ${r.description ?? ''} ${r.language ?? ''} ${(r.topics ?? []).join(' ')}`.toLowerCase();
+    const tokens = text.split(/[^a-z0-9]+/).filter(Boolean);
+    const freq = new Map();
+    for (const tok of tokens) freq.set(tok, (freq.get(tok) ?? 0) + 1);
+    return { item: r, text, len: tokens.length || 1, freq };
+  });
+
+  const avgLen = docs.reduce((s, d) => s + d.len, 0) / (docs.length || 1);
+  const k1 = 1.5;
+  const b = 0.75;
+  const scored = [];
+  for (const d of docs) {
+    let score = d.text.includes(q) ? 3.0 : 0;
+    for (const term of terms) {
+      const df = docs.filter((x) => x.freq.has(term) || x.text.includes(term)).length;
+      if (!df) continue;
+      const idf = Math.log(1 + (docs.length - df + 0.5) / (df + 0.5));
+      const tf = d.freq.get(term) ?? (d.text.includes(term) ? 0.5 : 0);
+      if (tf > 0) {
+        score += idf * ((tf * (k1 + 1)) / (tf + k1 * (1 - b + b * (d.len / avgLen))));
+      }
+    }
+    if (score > 0) scored.push({ item: d.item, score });
+  }
+  return scored.sort((a, b) => b.score - a.score).map((x) => x.item);
+}
+
+/** Suggest matching Star Lists for uncategorized starred repositories */
+export function suggestStarLists(items = [], lists = []) {
+  const activeLists = lists.filter((l) => l.name && !/remove/i.test(l.name));
+  const listKeywords = activeLists.map((l) => {
+    const tokens = new Set(
+      `${l.name} ${l.description ?? ''}`.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 1)
+    );
+    if (/skill/i.test(l.name)) ['mcp', 'agent', 'ai', 'llm', 'prompt', 'cli'].forEach((k) => tokens.add(k));
+    if (/ui|design|front/i.test(`${l.name} ${l.description ?? ''}`)) ['css', 'react', 'chrome', 'extension', 'design'].forEach((k) => tokens.add(k));
+    if (/tool|util|dev/i.test(`${l.name} ${l.description ?? ''}`)) ['bundler', 'build', 'cli', 'go', 'rust'].forEach((k) => tokens.add(k));
+    return { name: l.name, tokens };
+  });
+
+  const suggestions = [];
+  for (const repo of items) {
+    const hayTokens = `${repo.full_name} ${repo.description ?? ''} ${repo.language ?? ''} ${(repo.topics ?? []).join(' ')}`
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter(Boolean);
+    const matches = [];
+    for (const lk of listKeywords) {
+      const hits = hayTokens.filter((t) => lk.tokens.has(t));
+      if (hits.length > 0) matches.push({ name: lk.name, score: hits.length, matched: [...new Set(hits)] });
+    }
+    matches.sort((a, b) => b.score - a.score);
+    if (matches.length) {
+      suggestions.push({
+        full_name: repo.full_name,
+        suggestedLists: matches.slice(0, 2).map((m) => m.name),
+        reason: matches[0].matched.slice(0, 3).join(', ')
+      });
+    }
+  }
+  return suggestions;
+}
 
 /** Strip ASCII control chars from untrusted GitHub API text */
 export function sanitizeText(value, maxLen = 400) {
@@ -348,12 +419,7 @@ export class GitHubStars {
       filtered = filtered.filter((r) => (r.topics ?? []).includes(topic));
     }
     if (query) {
-      const q = query.toLowerCase();
-      filtered = filtered.filter(
-        (r) =>
-          r.full_name.toLowerCase().includes(q) ||
-          (r.description ?? '').toLowerCase().includes(q)
-      );
+      filtered = bm25RankStars(filtered, query);
     }
     return { items: filtered, total: filtered.length };
   }
@@ -509,6 +575,60 @@ export class GitHubStars {
       staleRepos,
       updatedAt
     };
+  }
+
+  async getReleaseRadar({ days = 30, refresh = false } = {}) {
+    return this.#withCache(`release-radar:${days}`, refresh, async () => {
+      const cutoff = Date.now() - days * DAY_MS;
+      let repos = [];
+      if (this.#mock) {
+        repos = MOCK_REPOS.filter((r) => r.latestRelease?.publishedAt);
+      } else {
+        let cursor = null;
+        for (let page = 0; page < 3; page++) {
+          const data = await this.#runGraphql(`
+            query($cursor: String) {
+              viewer {
+                starredRepositories(first: 100, after: $cursor, orderBy: { field: STARRED_AT, direction: DESC }) {
+                  pageInfo { hasNextPage endCursor }
+                  nodes {
+                    nameWithOwner
+                    url
+                    description
+                    stargazerCount
+                    primaryLanguage { name }
+                    latestRelease { tagName publishedAt }
+                  }
+                }
+              }
+            }
+          `, cursor ? { cursor } : {});
+          const conn = data?.viewer?.starredRepositories;
+          const nodes = conn?.nodes ?? [];
+          repos.push(...nodes.map((n) => ({
+            full_name: n.nameWithOwner,
+            html_url: n.url,
+            description: sanitizeText(n.description),
+            stargazers_count: n.stargazerCount ?? 0,
+            language: n.primaryLanguage?.name ?? null,
+            latestRelease: n.latestRelease?.tagName
+              ? { tagName: sanitizeText(n.latestRelease.tagName, 60), publishedAt: n.latestRelease.publishedAt ?? '' }
+              : null
+          })));
+          if (!conn?.pageInfo?.hasNextPage || !conn?.pageInfo?.endCursor) break;
+          cursor = conn.pageInfo.endCursor;
+        }
+      }
+
+      const releases = repos
+        .filter((r) => {
+          const ts = Date.parse(r.latestRelease?.publishedAt ?? '');
+          return !Number.isNaN(ts) && ts >= cutoff;
+        })
+        .sort((a, b) => String(b.latestRelease.publishedAt).localeCompare(String(a.latestRelease.publishedAt)));
+
+      return { totalChecked: repos.length, days, releases };
+    });
   }
 }
 

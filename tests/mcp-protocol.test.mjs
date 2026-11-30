@@ -86,10 +86,10 @@ describe('MCP Protocol & SEP-1865 live stdio verification', () => {
     client.notify('notifications/initialized', {});
   });
 
-  it('lists all 9 tools with expected metadata and app-only visibility', async () => {
+  it('lists all 11 tools with expected metadata and app-only visibility', async () => {
     const res = await client.request(2, 'tools/list', {});
     const tools = res.result?.tools ?? [];
-    assert.equal(tools.length, 9);
+    assert.equal(tools.length, 11);
 
     const openTool = tools.find((t) => t.name === 'open_stars_workbench');
     assert.ok(openTool, 'missing open_stars_workbench');
@@ -100,11 +100,9 @@ describe('MCP Protocol & SEP-1865 live stdio verification', () => {
     assert.ok(saveTool, 'missing app_save_triage_draft');
     assert.deepEqual(saveTool._meta?.ui?.visibility, ['app']);
 
-    const deltaTool = tools.find((t) => t.name === 'stars_daily_delta');
-    assert.ok(deltaTool, 'missing stars_daily_delta');
-
-    const assignTool = tools.find((t) => t.name === 'stars_assign_list');
-    assert.ok(assignTool, 'missing stars_assign_list');
+    for (const expected of ['stars_daily_delta', 'stars_assign_list', 'stars_release_radar', 'stars_suggest_lists']) {
+      assert.ok(tools.some((t) => t.name === expected), `missing ${expected}`);
+    }
   });
 
   it('lists and reads SEP-1865 ui://starforge/workbench.html HTML resource under 10 MiB', async () => {
@@ -146,6 +144,12 @@ describe('MCP Protocol & SEP-1865 live stdio verification', () => {
       arguments: { fullName: 'github/github-mcp-server', listNames: ['skills'], confirm: true }
     });
     assert.equal(assignOk.result?.structuredContent?.ok, true);
+
+    const radarRes = await client.request(15, 'tools/call', { name: 'stars_release_radar', arguments: { days: 30 } });
+    assert.ok(radarRes.result?.structuredContent?.releases?.length >= 1);
+
+    const suggestRes = await client.request(16, 'tools/call', { name: 'stars_suggest_lists', arguments: {} });
+    assert.ok(Array.isArray(suggestRes.result?.structuredContent?.suggestions));
   });
 
   it('calls stars_list_collections, portfolio_audit_nonforks, and open_stars_workbench with {} and refresh=true', async () => {

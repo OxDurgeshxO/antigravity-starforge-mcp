@@ -10,7 +10,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { registerAppTool, registerAppResource, RESOURCE_MIME_TYPE } from '@modelcontextprotocol/ext-apps/server';
 import { z } from 'zod';
-import { GitHubStars, saveTriageDraft, loadTriageDraft, loadStarTrendHistory } from '../core/github-stars.mjs';
+import { GitHubStars, saveTriageDraft, loadTriageDraft, loadStarTrendHistory, suggestStarLists } from '../core/github-stars.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BUNDLED_MODE = path.basename(__dirname) === 'dist';
@@ -39,12 +39,12 @@ export function createStarforgeServer(starsClient = new GitHubStars()) {
   const server = new McpServer(
     {
       name: 'antigravity-starforge-mcp',
-      version: '0.3.0'
+      version: '0.4.0'
     },
     {
       instructions: [
         'StarForge GitHub Stars & Portfolio Triage MCP server (`ui://starforge/workbench.html`).',
-        '- Read-only discovery tools: `stars_list_collections`, `stars_get_list_items`, `portfolio_audit_nonforks`, `list_starred_repos`, `search_stars`, `stars_daily_delta`.',
+        '- Read-only discovery tools: `stars_list_collections`, `stars_get_list_items`, `portfolio_audit_nonforks`, `list_starred_repos`, `search_stars`, `stars_daily_delta`, `stars_release_radar`, `stars_suggest_lists`.',
         '- Guarded write tool (requires confirm=true): `stars_assign_list`.',
         '- Launch visual SEP-1865 workbench with `open_stars_workbench` (`{}` empty input supported, restores saved triage tags).',
         '- App-only `app_save_triage_draft` is reserved for UI iframe calls and writes strictly inside `scratch/`.',
@@ -215,19 +215,27 @@ export function createStarforgeServer(starsClient = new GitHubStars()) {
     async ({ listName, mode, refresh } = {}) => {
       const force = Boolean(refresh);
       const dataRoot = DATA_DIR ?? SCRATCH_DIR;
-      const [collections, starred, saved, trend] = await Promise.all([
+      const [collections, starred, saved, trend, radar] = await Promise.all([
         starsClient.listCollections({ refresh: force }),
         listName
           ? starsClient.getListItems(listName, { first: 100, refresh: force })
           : starsClient.listAllStarred({ maxPages: 5, perPage: 100, refresh: force }),
         loadTriageDraft({ scratchRoot: SCRATCH_DIR }).catch(() => ({ decisions: [] })),
-        loadStarTrendHistory({ dataRoot }).catch(() => ({ entries: [], starDelta: 0 }))
+        loadStarTrendHistory({ dataRoot }).catch(() => ({ entries: [], starDelta: 0 })),
+        starsClient.getReleaseRadar({ days: 30, refresh: force }).catch(() => ({ releases: [] }))
       ]);
+      const relMap = new Map((radar.releases ?? []).map((r) => [r.full_name, r.latestRelease]));
+      const suggMap = new Map(suggestStarLists(starred.items, collections.lists).map((s) => [s.full_name, s.suggestedLists]));
+      const enrichedItems = starred.items.map((r) => ({
+        ...r,
+        latestRelease: r.latestRelease ?? relMap.get(r.full_name) ?? null,
+        suggestedLists: suggMap.get(r.full_name) ?? []
+      }));
       const payload = {
         mode: mode ?? 'utility',
         activeList: listName ?? '',
         lists: collections.lists,
-        items: starred.items,
+        items: enrichedItems,
         savedDecisions: saved.decisions ?? [],
         trend
       };
@@ -283,6 +291,54 @@ export function createStarforgeServer(starsClient = new GitHubStars()) {
     },
     async ({ fullName, listNames, confirm }) => {
       const data = await starsClient.assignStarList({ fullName, listNames, confirm: Boolean(confirm) });
+      return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }], structuredContent: data };
+    }
+  );
+
+  // 9. Release Radar across starred repos
+  server.registerTool(
+    'stars_release_radar',
+    {
+      title: 'StarForge Release Radar',
+      description: 'Return starred repositories that shipped a GitHub release within the last N days (default 30).',
+      inputSchema: z.object({
+        days: z.number().int().min(1).max(365).optional(),
+        refresh: z.boolean().optional()
+      }),
+      annotations: { readOnlyHint: true }
+    },
+    async ({ days, refresh } = {}) => {
+      const data = await starsClient.getReleaseRadar({ days: days ?? 30, refresh: Boolean(refresh) });
+      return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }], structuredContent: data };
+    }
+  );
+
+  // 10. Auto-suggest Star Lists for starred repos
+  registerAppTool(
+    server,
+    'stars_suggest_lists',
+    {
+      title: 'Suggest Star Lists',
+      description: 'Match starred repositories against existing Star Lists by topics, description, and language.',
+      inputSchema: z.object({
+        refresh: z.boolean().optional()
+      }),
+      annotations: { readOnlyHint: true },
+      _meta: {
+        ui: {
+          resourceUri: APP_URI,
+          visibility: ['model', 'app']
+        }
+      }
+    },
+    async ({ refresh } = {}) => {
+      const force = Boolean(refresh);
+      const [collections, starred] = await Promise.all([
+        starsClient.listCollections({ refresh: force }),
+        starsClient.listAllStarred({ maxPages: 5, perPage: 100, refresh: force })
+      ]);
+      const suggestions = suggestStarLists(starred.items, collections.lists);
+      const data = { totalChecked: starred.items.length, suggestions };
       return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }], structuredContent: data };
     }
   );

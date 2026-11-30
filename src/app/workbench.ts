@@ -21,6 +21,8 @@ interface StarRepo {
   listName?: string | null;
   isArchived?: boolean;
   isStale?: boolean;
+  latestRelease?: { tagName: string; publishedAt: string } | null;
+  suggestedLists?: string[];
 }
 
 interface StarListMeta {
@@ -39,7 +41,7 @@ interface Decision {
   note?: string;
 }
 
-const app = new App({ name: 'StarForge', version: '0.3.0' }, {});
+const app = new App({ name: 'StarForge', version: '0.4.0' }, {});
 const DAILY_MS = 24 * 60 * 60 * 1000;
 const ACTIONS: TriageAction[] = ['keep', 'explore', 'archive', 'remove'];
 
@@ -154,8 +156,18 @@ function saveNote(fullName: string, noteText: string) {
   void persistDraft();
 }
 
+function scoreStarMatch(r: StarRepo, q: string, terms: string[]): number {
+  const hay = `${r.full_name} ${r.description ?? ''} ${r.language ?? ''} ${(r.topics ?? []).join(' ')} ${decisions.get(r.full_name)?.note ?? ''}`.toLowerCase();
+  let score = hay.includes(q) ? 5 : 0;
+  for (const t of terms) {
+    if (hay.includes(t)) score += 1;
+  }
+  return score;
+}
+
 function render() {
   const q = els.search().value.trim().toLowerCase();
+  const terms = q ? q.split(/[^a-z0-9]+/).filter(Boolean) : [];
   const lang = els.langFilter().value;
   const triage = els.triageFilter().value;
   const sort = els.sortSelect().value;
@@ -163,20 +175,22 @@ function render() {
   const filtered = allRepos.filter((r) => {
     if (lang && r.language !== lang) return false;
     const act = decisions.get(r.full_name)?.action;
+    if (triage === 'releases' && !r.latestRelease?.tagName) return false;
     if (triage === 'untriaged' && act) return false;
-    if (triage && triage !== 'untriaged' && act !== triage) return false;
-    if (q) {
-      const hay = `${r.full_name} ${r.description ?? ''} ${(r.topics ?? []).join(' ')} ${decisions.get(r.full_name)?.note ?? ''}`.toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
+    if (triage && triage !== 'untriaged' && triage !== 'releases' && act !== triage) return false;
+    if (q && scoreStarMatch(r, q, terms) === 0) return false;
     return true;
   });
 
-  filtered.sort((a, b) => {
-    if (sort === 'stars') return (b.stargazers_count ?? 0) - (a.stargazers_count ?? 0);
-    if (sort === 'name') return a.full_name.toLowerCase().localeCompare(b.full_name.toLowerCase());
-    return String(b.pushed_at ?? '').localeCompare(String(a.pushed_at ?? ''));
-  });
+  if (q) {
+    filtered.sort((a, b) => scoreStarMatch(b, q, terms) - scoreStarMatch(a, q, terms));
+  } else {
+    filtered.sort((a, b) => {
+      if (sort === 'stars') return (b.stargazers_count ?? 0) - (a.stargazers_count ?? 0);
+      if (sort === 'name') return a.full_name.toLowerCase().localeCompare(b.full_name.toLowerCase());
+      return String(b.pushed_at ?? '').localeCompare(String(a.pushed_at ?? ''));
+    });
+  }
 
   renderedRepos = filtered;
   if (selectedIndex >= renderedRepos.length) selectedIndex = renderedRepos.length - 1;
@@ -246,6 +260,30 @@ function render() {
       p.className = 'pill warn';
       p.textContent = 'Stale >2y';
       titleRow.appendChild(p);
+    }
+
+    if (repo.latestRelease?.tagName) {
+      const rel = document.createElement('span');
+      rel.className = 'pill release';
+      rel.textContent = `Rel ${repo.latestRelease.tagName}`;
+      titleRow.appendChild(rel);
+    }
+
+    if (repo.suggestedLists?.length && !repo.listName) {
+      const sugBtn = document.createElement('button');
+      sugBtn.type = 'button';
+      sugBtn.className = 'pill warn';
+      sugBtn.style.background = 'transparent';
+      sugBtn.style.cursor = 'pointer';
+      sugBtn.textContent = `+ ${repo.suggestedLists[0]}`;
+      sugBtn.title = `Assign to suggested list "${repo.suggestedLists[0]}"`;
+      sugBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        activeAssignRepo = repo.full_name;
+        activeNoteRepo = null;
+        render();
+      });
+      titleRow.appendChild(sugBtn);
     }
 
     for (const topic of (repo.topics ?? []).slice(0, 3)) {

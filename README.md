@@ -7,18 +7,18 @@ GitHub Stars & Portfolio Intelligence MCP server + Zero-Vite SEP-1865 `ui://` Wo
 ```bash
 npm install
 npm run build      # esbuild single-file HTML (dist/workbench.html) + dist/server.mjs
-npm test           # 18 unit + live stdio SEP-1865 tests (STARFORGE_MOCK=1)
+npm test           # 20 unit + live stdio SEP-1865 tests (STARFORGE_MOCK=1)
 ```
 
-## MCP Tools & Resources (9 Tools)
+## MCP Tools & Resources (11 Tools)
 
-- `stars_list_collections` (read-only GraphQL `viewer.lists`)
-- `stars_get_list_items` (read-only list repositories)
-- `portfolio_audit_nonforks` (read-only owned repo readiness audit)
-- `list_starred_repos`, `search_stars` (full multi-page starred repo pagination up to 500 + 5-min LRU cache)
-- `stars_daily_delta` (read-only snapshot diff: added/removed stars, star changes, stale >2y repos)
+- `stars_list_collections`, `stars_get_list_items`, `portfolio_audit_nonforks`
+- `list_starred_repos`, `search_stars` (BM25 ranking across up to 500 stars + 5-min LRU cache)
+- `stars_daily_delta` (snapshot diff + JSONL trend history)
+- `stars_release_radar` (starred repos with releases in the last N days)
+- `stars_suggest_lists` (auto-categorization suggestions against existing Star Lists)
 - `stars_assign_list` (confirmation-gated `confirm: true` GraphQL star-list assignment)
-- `open_stars_workbench` (`_meta.ui.resourceUri = ui://starforge/workbench.html`, `aux_pane` + `global`, restores saved tags, hotkeys `/` `j/k` `1-4`)
+- `open_stars_workbench` (`_meta.ui.resourceUri = ui://starforge/workbench.html`, `aux_pane` + `global`, restores tags/notes, bulk triage, release pills, quick-assign, hotkeys `/` `j/k` `1-4` `n`)
 - `app_save_triage_draft` (`visibility: ["app"]`, writes markdown + JSON state strictly inside `scratch/`)
 - Resource: `ui://starforge/workbench.html` (`text/html;profile=mcp-app`, strict `default-src 'none'` CSP)
 
