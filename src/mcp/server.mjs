@@ -10,7 +10,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { registerAppTool, registerAppResource, RESOURCE_MIME_TYPE } from '@modelcontextprotocol/ext-apps/server';
 import { z } from 'zod';
-import { GitHubStars, saveTriageDraft, loadTriageDraft } from '../core/github-stars.mjs';
+import { GitHubStars, saveTriageDraft, loadTriageDraft, loadStarTrendHistory } from '../core/github-stars.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BUNDLED_MODE = path.basename(__dirname) === 'dist';
@@ -39,7 +39,7 @@ export function createStarforgeServer(starsClient = new GitHubStars()) {
   const server = new McpServer(
     {
       name: 'antigravity-starforge-mcp',
-      version: '0.2.0'
+      version: '0.3.0'
     },
     {
       instructions: [
@@ -214,19 +214,22 @@ export function createStarforgeServer(starsClient = new GitHubStars()) {
     },
     async ({ listName, mode, refresh } = {}) => {
       const force = Boolean(refresh);
-      const [collections, starred, saved] = await Promise.all([
+      const dataRoot = DATA_DIR ?? SCRATCH_DIR;
+      const [collections, starred, saved, trend] = await Promise.all([
         starsClient.listCollections({ refresh: force }),
         listName
           ? starsClient.getListItems(listName, { first: 100, refresh: force })
           : starsClient.listAllStarred({ maxPages: 5, perPage: 100, refresh: force }),
-        loadTriageDraft({ scratchRoot: SCRATCH_DIR }).catch(() => ({ decisions: [] }))
+        loadTriageDraft({ scratchRoot: SCRATCH_DIR }).catch(() => ({ decisions: [] })),
+        loadStarTrendHistory({ dataRoot }).catch(() => ({ entries: [], starDelta: 0 }))
       ]);
       const payload = {
         mode: mode ?? 'utility',
         activeList: listName ?? '',
         lists: collections.lists,
         items: starred.items,
-        savedDecisions: saved.decisions ?? []
+        savedDecisions: saved.decisions ?? [],
+        trend
       };
       return {
         content: [
@@ -258,8 +261,9 @@ export function createStarforgeServer(starsClient = new GitHubStars()) {
     }
   );
 
-  // 8. Confirmation-gated star list assignment
-  server.registerTool(
+  // 8. Confirmation-gated star list assignment (callable by model & app UI)
+  registerAppTool(
+    server,
     'stars_assign_list',
     {
       title: 'Assign Starred Repo to Lists',
@@ -269,7 +273,13 @@ export function createStarforgeServer(starsClient = new GitHubStars()) {
         listNames: z.array(z.string().min(1)),
         confirm: z.boolean().optional()
       }),
-      annotations: { readOnlyHint: false, destructiveHint: false }
+      annotations: { readOnlyHint: false, destructiveHint: false },
+      _meta: {
+        ui: {
+          resourceUri: APP_URI,
+          visibility: ['model', 'app']
+        }
+      }
     },
     async ({ fullName, listNames, confirm }) => {
       const data = await starsClient.assignStarList({ fullName, listNames, confirm: Boolean(confirm) });

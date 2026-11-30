@@ -499,6 +499,8 @@ export class GitHubStars {
     const updatedAt = new Date().toISOString();
     if (snapshotFile) {
       await fsp.writeFile(snapshotFile, JSON.stringify({ updatedAt, total, items }, null, 2), 'utf8');
+      const histFile = resolveContainedFile(dataRoot, 'stars-history.jsonl', /^[A-Za-z0-9_.-]+\.(md|json|jsonl)$/);
+      await fsp.appendFile(histFile, JSON.stringify({ date: updatedAt, totalStars: total, staleCount: staleRepos.length }) + '\n', 'utf8');
     }
     return {
       totalStars: total,
@@ -507,6 +509,25 @@ export class GitHubStars {
       staleRepos,
       updatedAt
     };
+  }
+}
+
+export async function loadStarTrendHistory({ filename = 'stars-history.jsonl', dataRoot } = {}) {
+  if (!dataRoot) return { entries: [], starDelta: 0 };
+  const resolved = resolveContainedFile(dataRoot, filename, /^[A-Za-z0-9_.-]+\.(md|json|jsonl)$/);
+  try {
+    const raw = await fsp.readFile(resolved, 'utf8');
+    const entries = raw
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .map((line) => JSON.parse(line))
+      .slice(-90);
+    const len = entries.length;
+    const starDelta = len >= 2 ? (entries[len - 1].totalStars ?? 0) - (entries[len - 2].totalStars ?? 0) : 0;
+    return { entries, starDelta };
+  } catch (err) {
+    if (err?.code === 'ENOENT') return { entries: [], starDelta: 0 };
+    throw err;
   }
 }
 

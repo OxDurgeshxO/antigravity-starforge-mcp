@@ -37119,6 +37119,8 @@ var GitHubStars = class {
     const updatedAt = (/* @__PURE__ */ new Date()).toISOString();
     if (snapshotFile) {
       await fsp.writeFile(snapshotFile, JSON.stringify({ updatedAt, total, items }, null, 2), "utf8");
+      const histFile = resolveContainedFile(dataRoot, "stars-history.jsonl", /^[A-Za-z0-9_.-]+\.(md|json|jsonl)$/);
+      await fsp.appendFile(histFile, JSON.stringify({ date: updatedAt, totalStars: total, staleCount: staleRepos.length }) + "\n", "utf8");
     }
     return {
       totalStars: total,
@@ -37129,6 +37131,20 @@ var GitHubStars = class {
     };
   }
 };
+async function loadStarTrendHistory({ filename = "stars-history.jsonl", dataRoot } = {}) {
+  if (!dataRoot) return { entries: [], starDelta: 0 };
+  const resolved = resolveContainedFile(dataRoot, filename, /^[A-Za-z0-9_.-]+\.(md|json|jsonl)$/);
+  try {
+    const raw = await fsp.readFile(resolved, "utf8");
+    const entries = raw.split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line)).slice(-90);
+    const len = entries.length;
+    const starDelta = len >= 2 ? (entries[len - 1].totalStars ?? 0) - (entries[len - 2].totalStars ?? 0) : 0;
+    return { entries, starDelta };
+  } catch (err) {
+    if (err?.code === "ENOENT") return { entries: [], starDelta: 0 };
+    throw err;
+  }
+}
 function computeStarSnapshotDelta(prevItems = [], nextItems = []) {
   const prevMap = new Map(prevItems.map((r) => [r.full_name, r]));
   const nextMap = new Map(nextItems.map((r) => [r.full_name, r]));
@@ -37221,7 +37237,7 @@ function createStarforgeServer(starsClient = new GitHubStars()) {
   const server = new McpServer(
     {
       name: "antigravity-starforge-mcp",
-      version: "0.2.0"
+      version: "0.3.0"
     },
     {
       instructions: [
@@ -37382,17 +37398,20 @@ function createStarforgeServer(starsClient = new GitHubStars()) {
     },
     async ({ listName, mode, refresh } = {}) => {
       const force = Boolean(refresh);
-      const [collections, starred, saved] = await Promise.all([
+      const dataRoot = DATA_DIR ?? SCRATCH_DIR;
+      const [collections, starred, saved, trend] = await Promise.all([
         starsClient.listCollections({ refresh: force }),
         listName ? starsClient.getListItems(listName, { first: 100, refresh: force }) : starsClient.listAllStarred({ maxPages: 5, perPage: 100, refresh: force }),
-        loadTriageDraft({ scratchRoot: SCRATCH_DIR }).catch(() => ({ decisions: [] }))
+        loadTriageDraft({ scratchRoot: SCRATCH_DIR }).catch(() => ({ decisions: [] })),
+        loadStarTrendHistory({ dataRoot }).catch(() => ({ entries: [], starDelta: 0 }))
       ]);
       const payload = {
         mode: mode ?? "utility",
         activeList: listName ?? "",
         lists: collections.lists,
         items: starred.items,
-        savedDecisions: saved.decisions ?? []
+        savedDecisions: saved.decisions ?? [],
+        trend
       };
       return {
         content: [
@@ -37421,7 +37440,8 @@ function createStarforgeServer(starsClient = new GitHubStars()) {
       return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }], structuredContent: data };
     }
   );
-  server.registerTool(
+  j(
+    server,
     "stars_assign_list",
     {
       title: "Assign Starred Repo to Lists",
@@ -37431,7 +37451,13 @@ function createStarforgeServer(starsClient = new GitHubStars()) {
         listNames: external_exports.array(external_exports.string().min(1)),
         confirm: external_exports.boolean().optional()
       }),
-      annotations: { readOnlyHint: false, destructiveHint: false }
+      annotations: { readOnlyHint: false, destructiveHint: false },
+      _meta: {
+        ui: {
+          resourceUri: APP_URI,
+          visibility: ["model", "app"]
+        }
+      }
     },
     async ({ fullName, listNames, confirm }) => {
       const data = await starsClient.assignStarList({ fullName, listNames, confirm: Boolean(confirm) });

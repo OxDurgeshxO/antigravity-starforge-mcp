@@ -124,8 +124,28 @@ describe('MCP Protocol & SEP-1865 live stdio verification', () => {
     const vm = await import('node:vm');
     assert.doesNotThrow(() => new vm.Script(m[1]), 'bundled workbench JS has syntax error');
     assert.ok(item.text.includes('id="refresh-btn"'), 'Refresh button missing in workbench HTML');
+    assert.ok(item.text.includes('id="bulk-apply"'), 'Bulk triage bar missing in workbench HTML');
     assert.ok(item.text.includes('visibilitychange'), 'Daily auto-refresh visibility handler missing');
     assert.ok(Buffer.byteLength(item.text, 'utf8') < 10 * 1024 * 1024);
+  });
+
+  it('restores saved decisions with notes across app_save_triage_draft -> open_stars_workbench and allows confirmed stars_assign_list', async () => {
+    const saveOk = await client.request(12, 'tools/call', {
+      name: 'app_save_triage_draft',
+      arguments: {
+        decisions: [{ fullName: 'github/github-mcp-server', mode: 'skills', action: 'keep', note: 'Core MCP reference' }]
+      }
+    });
+    assert.ok(!saveOk.result?.isError);
+
+    const wb = await client.request(13, 'tools/call', { name: 'open_stars_workbench', arguments: {} });
+    assert.ok(wb.result?.structuredContent?.savedDecisions?.some((d) => d.fullName === 'github/github-mcp-server' && d.note === 'Core MCP reference'));
+
+    const assignOk = await client.request(14, 'tools/call', {
+      name: 'stars_assign_list',
+      arguments: { fullName: 'github/github-mcp-server', listNames: ['skills'], confirm: true }
+    });
+    assert.equal(assignOk.result?.structuredContent?.ok, true);
   });
 
   it('calls stars_list_collections, portfolio_audit_nonforks, and open_stars_workbench with {} and refresh=true', async () => {

@@ -13,7 +13,8 @@ import {
   scoreRepoReadiness,
   saveTriageDraft,
   loadTriageDraft,
-  computeStarSnapshotDelta
+  computeStarSnapshotDelta,
+  loadStarTrendHistory
 } from '../src/core/github-stars.mjs';
 
 describe('GitHubStars — GraphQL star lists & caching', () => {
@@ -95,6 +96,9 @@ describe('GitHubStars — GraphQL star lists & caching', () => {
       const d2 = await gs.getDailyDelta({ dataRoot: tmp });
       assert.equal(d2.previousTotal, d1.totalStars);
       assert.equal(d2.delta.added.length, 0);
+      const trend = await loadStarTrendHistory({ dataRoot: tmp });
+      assert.ok(trend.entries.length >= 2);
+      assert.equal(typeof trend.starDelta, 'number');
     } finally {
       await fs.rm(tmp, { recursive: true, force: true });
     }
