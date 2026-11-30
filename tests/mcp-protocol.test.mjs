@@ -125,8 +125,28 @@ describe('MCP Protocol & SEP-1865 live stdio verification', () => {
     assert.ok(item.text.includes('id="refresh-btn"'), 'Refresh button missing');
     assert.ok(item.text.includes('id="type-filter"'), 'Type filter missing');
     assert.ok(item.text.includes('id="sort-select"'), 'Sort selector missing');
+    assert.ok(item.text.includes('id="bulk-apply"'), 'Bulk triage bar missing');
     assert.ok(item.text.includes('visibilitychange'), 'Daily auto-refresh visibility handler missing');
     assert.ok(Buffer.byteLength(item.text, 'utf8') < 10 * 1024 * 1024);
+  });
+
+  it('restores saved decisions with notes across app_save_repo_triage -> open_repos_workbench and allows confirmed repo_update_metadata', async () => {
+    const saveOk = await client.request(13, 'tools/call', {
+      name: 'app_save_repo_triage',
+      arguments: {
+        decisions: [{ fullName: 'OxDurgeshxO/agy-forge', mode: 'audit', action: 'keep', note: 'Flagship CLI' }]
+      }
+    });
+    assert.ok(!saveOk.result?.isError);
+
+    const wb = await client.request(14, 'tools/call', { name: 'open_repos_workbench', arguments: {} });
+    assert.ok(wb.result?.structuredContent?.savedDecisions?.some((d) => d.fullName === 'OxDurgeshxO/agy-forge' && d.note === 'Flagship CLI'));
+
+    const updOk = await client.request(15, 'tools/call', {
+      name: 'repo_update_metadata',
+      arguments: { fullName: 'OxDurgeshxO/agy-forge', description: 'Updated CLI', confirm: true }
+    });
+    assert.equal(updOk.result?.structuredContent?.ok, true);
   });
 
   it('calls repos_list_all, repos_audit_portfolio, repos_language_summary, and open_repos_workbench with {} and refresh=true', async () => {

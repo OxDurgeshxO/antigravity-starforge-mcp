@@ -24,15 +24,19 @@
   .header-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .badge { background: var(--accent); color: #fff; border-radius: 999px; padding: 2px 9px; font-size: 11px; font-weight: 700; }
   .summary-pill { border: 1px solid var(--border); color: var(--muted); border-radius: 999px; padding: 2px 8px; font-size: 11px; }
-  .toolbar { padding: 10px 16px; display: flex; flex-wrap: wrap; gap: 8px; border-bottom: 1px solid var(--border); }
-  input[type="text"], select, .mode-btn { background: var(--surface); border: 1px solid var(--border); color: var(--text); border-radius: 6px; padding: 6px 10px; font-size: 12px; }
+  .toolbar, .bulk-bar { padding: 8px 16px; display: flex; flex-wrap: wrap; gap: 8px; border-bottom: 1px solid var(--border); align-items: center; }
+  .bulk-bar { background: var(--surface); font-size: 12px; }
+  input[type="text"], select, .mode-btn { background: var(--surface); border: 1px solid var(--border); color: var(--text); border-radius: 6px; padding: 5px 9px; font-size: 12px; }
   .mode-btn { cursor: pointer; }
   .mode-btn:disabled { opacity: 0.6; cursor: wait; }
   input[type="text"] { flex: 1; min-width: 150px; }
   .status { padding: 6px 16px; font-size: 11px; color: var(--muted); display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
   .repo-list { padding: 10px 16px 68px; display: flex; flex-direction: column; gap: 8px; }
-  .repo-card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
+  .repo-card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
   .repo-card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  .card-main { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
+  .card-left { display: flex; gap: 10px; align-items: flex-start; flex: 1; min-width: 0; }
+  .select-cb { margin-top: 3px; cursor: pointer; }
   .repo-info { flex: 1; min-width: 0; }
   .repo-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
   .repo-name { font-weight: 600; color: var(--accent); font-size: 13px; text-decoration: none; cursor: pointer; background: none; border: none; padding: 0; font-family: inherit; }
@@ -45,6 +49,7 @@
   .pill.ci-fail { border-color: #f85149; color: #f85149; }
   .repo-desc { color: var(--muted); font-size: 12px; margin-top: 4px; }
   .repo-gaps { color: #d29922; font-size: 11px; margin-top: 4px; }
+  .repo-note { color: var(--accent); font-size: 11px; margin-top: 4px; }
   .repo-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 7px; font-size: 11px; color: var(--muted); }
   .lang-item { display: inline-flex; align-items: center; gap: 5px; }
   .lang-dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; background: #8b949e; }
@@ -57,6 +62,9 @@
   .btn.archive.active { background: var(--archive); color: #fff; border-color: var(--archive); }
   .btn.remove.active { background: var(--remove); color: #0c1219; border-color: var(--remove); }
   .btn.fix-btn { border-color: var(--polish); color: var(--polish); }
+  .btn.edit-btn { border-color: var(--accent); color: var(--accent); }
+  .inline-panel { border-top: 1px solid var(--border); padding-top: 8px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .chk-lbl { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--muted); }
   .save-bar { position: fixed; bottom: 0; left: 0; right: 0; background: var(--surface); border-top: 1px solid var(--border); padding: 8px 16px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
   .hotkey-hint { font-size: 10px; color: var(--muted); }
   .save-actions { display: flex; gap: 8px; }
@@ -70,6 +78,7 @@
   <div class="header-meta">
     <span class="summary-pill" id="split-pill">Public / Private</span>
     <span class="summary-pill" id="health-pill">Readiness</span>
+    <span class="summary-pill" id="trend-pill">Trend: —</span>
     <span class="badge" id="count">waiting</span>
   </div>
 </header>
@@ -104,10 +113,22 @@
   <button type="button" id="mode-toggle" class="mode-btn">Mode: Portfolio Audit</button>
   <button type="button" id="refresh-btn" class="mode-btn" title="Bypass 5-minute cache and sync live GitHub repositories">Refresh</button>
 </div>
+<div class="bulk-bar">
+  <button type="button" id="bulk-select-vis" class="btn">Select Visible</button>
+  <button type="button" id="bulk-clear" class="btn">Clear (0)</button>
+  <select id="bulk-action" aria-label="Bulk triage action">
+    <option value="keep">keep</option>
+    <option value="polish">polish</option>
+    <option value="archive">archive</option>
+    <option value="remove">remove</option>
+  </select>
+  <button type="button" id="bulk-apply" class="btn">Apply to Selected</button>
+  <button type="button" id="bulk-send" class="btn">Send Selected to Chat</button>
+</div>
 <div class="status"><span id="status">Connecting to Antigravity MCP host…</span><span id="tag-summary"></span></div>
 <main class="repo-list" id="repo-list"><div class="loading">Awaiting tool result…</div></main>
 <div class="save-bar">
-  <span class="hotkey-hint">Keys: / search · j/k move · 1-4 tag</span>
+  <span class="hotkey-hint">Keys: / search · j/k move · 1-4 tag · n note</span>
   <div class="save-actions">
     <button type="button" id="send-summary" class="btn">Send Summary to Chat</button>
     <button type="button" id="save-draft" class="save-btn">Save Draft</button>

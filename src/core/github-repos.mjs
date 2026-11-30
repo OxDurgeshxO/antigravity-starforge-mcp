@@ -26,7 +26,7 @@ function isStaleOver(iso, days = 90) {
 
 function resolveContainedFile(rootDir, filename) {
   if (!rootDir) throw new Error('scratchRoot is required');
-  if (typeof filename !== 'string' || filename.includes('..') || path.isAbsolute(filename) || !/^[A-Za-z0-9_.-]+\.(md|json)$/.test(filename)) {
+  if (typeof filename !== 'string' || filename.includes('..') || path.isAbsolute(filename) || !/^[A-Za-z0-9_.-]+\.(md|json|jsonl)$/.test(filename)) {
     throw new Error('Invalid draft filename: traversal or disallowed characters rejected');
   }
   fs.mkdirSync(rootDir, { recursive: true });
@@ -693,17 +693,75 @@ export class GitHubRepos {
     }
     const delta = computeRepoSnapshotDelta(prevItems, raw.items);
     const updatedAt = new Date().toISOString();
+    const avgReadiness = raw.items.length
+      ? Number((raw.items.reduce((s, r) => s + (r.readinessScore ?? 0), 0) / raw.items.length).toFixed(2))
+      : 0;
+    const gapCount = raw.items.filter((r) => (r.readinessScore ?? 0) < 10).length;
     if (snapshotFile) {
       await fsp.writeFile(snapshotFile, JSON.stringify({ updatedAt, owner: raw.owner, totalCount: raw.totalCount, items: raw.items }, null, 2), 'utf8');
+      const histFile = resolveContainedFile(dataRoot, 'repos-history.jsonl');
+      await fsp.appendFile(histFile, JSON.stringify({ date: updatedAt, totalRepos: raw.items.length, avgReadiness, gapCount }) + '\n', 'utf8');
     }
     return {
       owner: raw.owner,
       totalRepos: raw.items.length,
       previousTotal: prevItems.length,
+      avgReadiness,
+      gapCount,
       delta,
       updatedAt
     };
   }
+}
+
+export async function loadRepoTrendHistory({ filename = 'repos-history.jsonl', dataRoot } = {}) {
+  if (!dataRoot) return { entries: [], readinessDelta: 0 };
+  const resolved = resolveContainedFile(dataRoot, filename);
+  try {
+    const raw = await fsp.readFile(resolved, 'utf8');
+    const entries = raw
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .map((line) => JSON.parse(line))
+      .slice(-90);
+    const len = entries.length;
+    const readinessDelta = len >= 2
+      ? Number(((entries[len - 1].avgReadiness ?? 0) - (entries[len - 2].avgReadiness ?? 0)).toFixed(2))
+      : 0;
+    return { entries, readinessDelta };
+  } catch (err) {
+    if (err?.code === 'ENOENT') return { entries: [], readinessDelta: 0 };
+    throw err;
+  }
+}
+
+export async function attachLocalReadmeUris(items = [], searchRoots = []) {
+  const realRoots = [];
+  for (const r of searchRoots) {
+    try {
+      realRoots.push(fs.realpathSync(r));
+    } catch {}
+  }
+  if (!realRoots.length) return items;
+
+  return Promise.all(
+    items.map(async (repo) => {
+      if (!repo?.name || /[/\\]|\.\./.test(repo.name)) return repo;
+      for (const root of realRoots) {
+        const candidate = path.join(root, repo.name, 'README.md');
+        try {
+          const realCandidate = fs.realpathSync(candidate);
+          if (!realCandidate.startsWith(root + path.sep)) continue;
+          const st = await fsp.stat(realCandidate);
+          if (st.isFile()) {
+            const uri = 'file:///' + realCandidate.replace(/\\/g, '/').replace(/^\/+/, '');
+            return { ...repo, localReadmeUri: uri };
+          }
+        } catch {}
+      }
+      return repo;
+    })
+  );
 }
 
 export function computeRepoSnapshotDelta(prevItems = [], nextItems = []) {

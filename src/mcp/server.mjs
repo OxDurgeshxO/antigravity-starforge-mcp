@@ -4,13 +4,14 @@
  * Never logs to stdout (diagnostics strictly to stderr).
  */
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { registerAppTool, registerAppResource, RESOURCE_MIME_TYPE } from '@modelcontextprotocol/ext-apps/server';
 import { z } from 'zod';
-import { GitHubRepos, saveRepoTriageDraft, loadRepoTriageDraft } from '../core/github-repos.mjs';
+import { GitHubRepos, saveRepoTriageDraft, loadRepoTriageDraft, loadRepoTrendHistory, attachLocalReadmeUris } from '../core/github-repos.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BUNDLED_MODE = path.basename(__dirname) === 'dist';
@@ -39,7 +40,7 @@ export function createRepoforgeServer(reposClient = new GitHubRepos()) {
   const server = new McpServer(
     {
       name: 'antigravity-repoforge-mcp',
-      version: '0.1.0'
+      version: '0.2.0'
     },
     {
       instructions: [
@@ -239,7 +240,9 @@ export function createRepoforgeServer(reposClient = new GitHubRepos()) {
     },
     async ({ type, language, sort, mode, refresh } = {}) => {
       const force = Boolean(refresh);
-      const [listing, summary, saved] = await Promise.all([
+      const dataRoot = DATA_DIR ?? SCRATCH_DIR;
+      const localScratchRoot = path.join(os.homedir(), '.gemini', 'antigravity', 'scratch');
+      const [listing, summary, saved, trend] = await Promise.all([
         reposClient.listAll({
           type: type ?? 'all',
           language,
@@ -249,22 +252,25 @@ export function createRepoforgeServer(reposClient = new GitHubRepos()) {
           refresh: force
         }),
         reposClient.languageSummary({ refresh: force }),
-        loadRepoTriageDraft({ scratchRoot: SCRATCH_DIR }).catch(() => ({ decisions: [] }))
+        loadRepoTriageDraft({ scratchRoot: SCRATCH_DIR }).catch(() => ({ decisions: [] })),
+        loadRepoTrendHistory({ dataRoot }).catch(() => ({ entries: [], readinessDelta: 0 }))
       ]);
+      const itemsWithLocal = await attachLocalReadmeUris(listing.items, [localScratchRoot]);
       const payload = {
         mode: mode ?? 'audit',
         type: type ?? 'all',
         sort: sort ?? 'updated',
         owner: listing.owner,
         summary,
-        items: listing.items,
-        savedDecisions: saved.decisions ?? []
+        items: itemsWithLocal,
+        savedDecisions: saved.decisions ?? [],
+        trend
       };
       return {
         content: [
           {
             type: 'text',
-            text: `Opened RepoForge Workbench (${listing.items.length} of ${summary.totalRepos} repos; ${summary.publicCount} public, ${summary.privateCount} private, ${saved.decisions?.length ?? 0} saved tags).`
+            text: `Opened RepoForge Workbench (${itemsWithLocal.length} of ${summary.totalRepos} repos; ${summary.publicCount} public, ${summary.privateCount} private, ${saved.decisions?.length ?? 0} saved tags).`
           }
         ],
         structuredContent: payload
@@ -290,8 +296,9 @@ export function createRepoforgeServer(reposClient = new GitHubRepos()) {
     }
   );
 
-  // 8. Confirmation-gated repository metadata update / archive
-  server.registerTool(
+  // 8. Confirmation-gated repository metadata update / archive (callable by model & app UI)
+  registerAppTool(
+    server,
     'repo_update_metadata',
     {
       title: 'Update Repository Metadata',
@@ -303,7 +310,13 @@ export function createRepoforgeServer(reposClient = new GitHubRepos()) {
         archived: z.boolean().optional(),
         confirm: z.boolean().optional()
       }),
-      annotations: { readOnlyHint: false, destructiveHint: false }
+      annotations: { readOnlyHint: false, destructiveHint: false },
+      _meta: {
+        ui: {
+          resourceUri: APP_URI,
+          visibility: ['model', 'app']
+        }
+      }
     },
     async ({ fullName, description, topics, archived, confirm }) => {
       const data = await reposClient.updateRepoMetadata({

@@ -14,6 +14,7 @@ interface OwnedRepo {
   name: string;
   full_name: string;
   html_url?: string;
+  localReadmeUri?: string;
   description?: string;
   isPrivate?: boolean;
   isFork?: boolean;
@@ -60,12 +61,16 @@ let canOpenLinks = false;
 let canMessage = false;
 let selectedIndex = -1;
 let renderedRepos: OwnedRepo[] = [];
+let activeNoteRepo: string | null = null;
+let activeEditRepo: string | null = null;
+const checkedRepos = new Set<string>();
 const decisions = new Map<string, Decision>();
 
 const els = {
   count: () => document.getElementById('count')!,
   splitPill: () => document.getElementById('split-pill')!,
   healthPill: () => document.getElementById('health-pill')!,
+  trendPill: () => document.getElementById('trend-pill')!,
   status: () => document.getElementById('status')!,
   tagSummary: () => document.getElementById('tag-summary')!,
   search: () => document.getElementById('search') as HTMLInputElement,
@@ -75,6 +80,11 @@ const els = {
   sortSelect: () => document.getElementById('sort-select') as HTMLSelectElement,
   modeBtn: () => document.getElementById('mode-toggle') as HTMLButtonElement,
   refreshBtn: () => document.getElementById('refresh-btn') as HTMLButtonElement,
+  bulkSelectVis: () => document.getElementById('bulk-select-vis') as HTMLButtonElement,
+  bulkClear: () => document.getElementById('bulk-clear') as HTMLButtonElement,
+  bulkAction: () => document.getElementById('bulk-action') as HTMLSelectElement,
+  bulkApply: () => document.getElementById('bulk-apply') as HTMLButtonElement,
+  bulkSend: () => document.getElementById('bulk-send') as HTMLButtonElement,
   repoList: () => document.getElementById('repo-list')!,
   sendSummaryBtn: () => document.getElementById('send-summary') as HTMLButtonElement,
   saveBtn: () => document.getElementById('save-draft') as HTMLButtonElement,
@@ -90,6 +100,7 @@ function updateTagSummary() {
     if (d.action in counts) counts[d.action]++;
   }
   els.tagSummary().textContent = `Tagged: ${decisions.size} (keep ${counts.keep} · polish ${counts.polish} · archive ${counts.archive} · remove ${counts.remove})`;
+  els.bulkClear().textContent = `Clear (${checkedRepos.size})`;
 }
 
 function applyThemeContext(ctx: any) {
@@ -134,7 +145,6 @@ function buildSparkline(recentCommits: string[] = []): SVGSVGElement {
   svg.setAttribute('viewBox', '0 0 96 22');
   svg.setAttribute('aria-hidden', 'true');
 
-  // 26 bi-weekly buckets covering 52 weeks
   const buckets = new Array(26).fill(0);
   const now = Date.now();
   for (const iso of recentCommits) {
@@ -179,8 +189,22 @@ async function persistDraft() {
 }
 
 function toggleTag(fullName: string, act: RepoAction) {
-  if (decisions.get(fullName)?.action === act) decisions.delete(fullName);
-  else decisions.set(fullName, { fullName, mode: activeMode, action: act });
+  const existing = decisions.get(fullName);
+  if (existing?.action === act) decisions.delete(fullName);
+  else decisions.set(fullName, { fullName, mode: activeMode, action: act, note: existing?.note });
+  render();
+  void persistDraft();
+}
+
+function saveNote(fullName: string, noteText: string) {
+  const clean = noteText.trim();
+  const existing = decisions.get(fullName);
+  if (existing) {
+    decisions.set(fullName, { ...existing, note: clean });
+  } else if (clean) {
+    decisions.set(fullName, { fullName, mode: activeMode, action: 'polish', note: clean });
+  }
+  activeNoteRepo = null;
   render();
   void persistDraft();
 }
@@ -208,7 +232,7 @@ function getFilteredSortedRepos(): OwnedRepo[] {
     if (['keep', 'polish', 'archive', 'remove'].includes(status) && act !== status) return false;
 
     if (q) {
-      const hay = `${r.name} ${r.full_name} ${r.description ?? ''} ${(r.topics ?? []).join(' ')}`.toLowerCase();
+      const hay = `${r.name} ${r.full_name} ${r.description ?? ''} ${(r.topics ?? []).join(' ')} ${decisions.get(r.full_name)?.note ?? ''}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -254,6 +278,25 @@ function render() {
     const card = document.createElement('article');
     card.className = `repo-card${idx === selectedIndex ? ' selected' : ''}`;
     card.addEventListener('click', () => { selectedIndex = idx; });
+
+    const main = document.createElement('div');
+    main.className = 'card-main';
+
+    const left = document.createElement('div');
+    left.className = 'card-left';
+
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.className = 'select-cb';
+    cb.checked = checkedRepos.has(repo.full_name);
+    cb.setAttribute('aria-label', `Select ${repo.full_name}`);
+    cb.addEventListener('click', (ev) => ev.stopPropagation());
+    cb.addEventListener('change', () => {
+      if (cb.checked) checkedRepos.add(repo.full_name);
+      else checkedRepos.delete(repo.full_name);
+      updateTagSummary();
+    });
+    left.appendChild(cb);
 
     const info = document.createElement('div');
     info.className = 'repo-info';
@@ -330,6 +373,14 @@ function render() {
       info.appendChild(gapsEl);
     }
 
+    const savedNote = decisions.get(repo.full_name)?.note;
+    if (savedNote) {
+      const noteEl = document.createElement('div');
+      noteEl.className = 'repo-note';
+      noteEl.textContent = `Note: ${savedNote}`;
+      info.appendChild(noteEl);
+    }
+
     const meta = document.createElement('div');
     meta.className = 'repo-meta';
 
@@ -370,6 +421,7 @@ function render() {
     }
 
     info.appendChild(meta);
+    left.appendChild(info);
 
     const rightCol = document.createElement('div');
     rightCol.className = 'right-col';
@@ -390,6 +442,53 @@ function render() {
       actions.appendChild(btn);
     }
 
+    const noteBtn = document.createElement('button');
+    noteBtn.type = 'button';
+    noteBtn.className = 'btn';
+    noteBtn.textContent = 'Note';
+    noteBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      activeNoteRepo = activeNoteRepo === repo.full_name ? null : repo.full_name;
+      activeEditRepo = null;
+      render();
+    });
+    actions.appendChild(noteBtn);
+
+    const editBtn = document.createElement('button');
+    editBtn.type = 'button';
+    editBtn.className = 'btn edit-btn';
+    editBtn.textContent = 'Edit';
+    editBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      activeEditRepo = activeEditRepo === repo.full_name ? null : repo.full_name;
+      activeNoteRepo = null;
+      render();
+    });
+    actions.appendChild(editBtn);
+
+    if (repo.localReadmeUri) {
+      const readmeBtn = document.createElement('button');
+      readmeBtn.type = 'button';
+      readmeBtn.className = 'btn';
+      readmeBtn.textContent = 'Open README';
+      readmeBtn.addEventListener('click', async (ev) => {
+        ev.stopPropagation();
+        try {
+          const res = await (app as any).request(
+            {
+              method: 'com.google.antigravity/toggle-aux-pane',
+              params: { tabType: 'fileView', uri: repo.localReadmeUri }
+            },
+            { parse: (v: unknown) => v as { isError?: boolean } }
+          );
+          if (res?.isError) setStatus(`Could not open ${repo.name}/README.md in side pane.`);
+        } catch {
+          setStatus('Side-pane file view unavailable on this surface.');
+        }
+      });
+      actions.appendChild(readmeBtn);
+    }
+
     if (score < 10 && canMessage) {
       const fixBtn = document.createElement('button');
       fixBtn.type = 'button';
@@ -407,9 +506,116 @@ function render() {
     }
 
     rightCol.appendChild(actions);
+    main.appendChild(left);
+    main.appendChild(rightCol);
+    card.appendChild(main);
 
-    card.appendChild(info);
-    card.appendChild(rightCol);
+    if (activeNoteRepo === repo.full_name) {
+      const panel = document.createElement('div');
+      panel.className = 'inline-panel';
+      const inp = document.createElement('input');
+      inp.type = 'text';
+      inp.placeholder = 'Add repo triage note…';
+      inp.value = savedNote ?? '';
+      inp.addEventListener('click', (ev) => ev.stopPropagation());
+      inp.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') saveNote(repo.full_name, inp.value);
+      });
+      const ok = document.createElement('button');
+      ok.type = 'button';
+      ok.className = 'btn keep active';
+      ok.textContent = 'Save Note';
+      ok.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        saveNote(repo.full_name, inp.value);
+      });
+      const cancel = document.createElement('button');
+      cancel.type = 'button';
+      cancel.className = 'btn';
+      cancel.textContent = 'Cancel';
+      cancel.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        activeNoteRepo = null;
+        render();
+      });
+      panel.appendChild(inp);
+      panel.appendChild(ok);
+      panel.appendChild(cancel);
+      card.appendChild(panel);
+    }
+
+    if (activeEditRepo === repo.full_name) {
+      const panel = document.createElement('div');
+      panel.className = 'inline-panel';
+
+      const descInp = document.createElement('input');
+      descInp.type = 'text';
+      descInp.placeholder = 'Repository description…';
+      descInp.value = repo.description ?? '';
+      descInp.addEventListener('click', (ev) => ev.stopPropagation());
+
+      const topicsInp = document.createElement('input');
+      topicsInp.type = 'text';
+      topicsInp.placeholder = 'Topics (comma-separated)…';
+      topicsInp.value = (repo.topics ?? []).join(', ');
+      topicsInp.addEventListener('click', (ev) => ev.stopPropagation());
+
+      const archLbl = document.createElement('label');
+      archLbl.className = 'chk-lbl';
+      const archChk = document.createElement('input');
+      archChk.type = 'checkbox';
+      archChk.checked = Boolean(repo.isArchived);
+      archChk.addEventListener('click', (ev) => ev.stopPropagation());
+      archLbl.appendChild(archChk);
+      archLbl.appendChild(document.createTextNode('Archived'));
+
+      const confirmBtn = document.createElement('button');
+      confirmBtn.type = 'button';
+      confirmBtn.className = 'btn keep active';
+      confirmBtn.textContent = 'Confirm GitHub Update';
+      confirmBtn.addEventListener('click', async (ev) => {
+        ev.stopPropagation();
+        confirmBtn.disabled = true;
+        try {
+          const topics = topicsInp.value.split(',').map((t) => t.trim()).filter(Boolean);
+          setStatus(`Updating ${repo.full_name} on GitHub…`);
+          await app.callServerTool({
+            name: 'repo_update_metadata',
+            arguments: {
+              fullName: repo.full_name,
+              description: descInp.value.trim(),
+              topics,
+              archived: archChk.checked,
+              confirm: true
+            }
+          });
+          activeEditRepo = null;
+          await syncActiveView({ refresh: true });
+        } catch (err: any) {
+          setStatus(`Update error: ${err?.message ?? String(err)}`);
+        } finally {
+          confirmBtn.disabled = false;
+        }
+      });
+
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'btn';
+      cancelBtn.textContent = 'Cancel';
+      cancelBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        activeEditRepo = null;
+        render();
+      });
+
+      panel.appendChild(descInp);
+      panel.appendChild(topicsInp);
+      panel.appendChild(archLbl);
+      panel.appendChild(confirmBtn);
+      panel.appendChild(cancelBtn);
+      card.appendChild(panel);
+    }
+
     container.appendChild(card);
   });
 }
@@ -420,6 +626,12 @@ function hydrateData(sc: any) {
   els.modeBtn().textContent = activeMode === 'audit' ? 'Mode: Portfolio Audit' : 'Mode: Repo Triage';
   if (sc.type) els.typeFilter().value = sc.type;
   if (sc.sort) els.sortSelect().value = sc.sort;
+
+  if (sc.trend && Array.isArray(sc.trend.entries)) {
+    const d = sc.trend.readinessDelta ?? 0;
+    const sign = d > 0 ? `+${d}` : String(d);
+    els.trendPill().textContent = sc.trend.entries.length >= 2 ? `Trend: ${sign}` : `Snapshots: ${sc.trend.entries.length}`;
+  }
 
   if (Array.isArray(sc.savedDecisions)) {
     decisions.clear();
@@ -493,6 +705,39 @@ async function init() {
   els.saveBtn().addEventListener('click', () => void persistDraft());
   els.refreshBtn().addEventListener('click', () => void syncActiveView({ refresh: true }));
 
+  els.bulkSelectVis().addEventListener('click', () => {
+    for (const r of renderedRepos) checkedRepos.add(r.full_name);
+    render();
+  });
+
+  els.bulkClear().addEventListener('click', () => {
+    checkedRepos.clear();
+    render();
+  });
+
+  els.bulkApply().addEventListener('click', () => {
+    if (!checkedRepos.size) {
+      setStatus('Select one or more repositories first.');
+      return;
+    }
+    const act = els.bulkAction().value as RepoAction;
+    for (const slug of checkedRepos) {
+      const existing = decisions.get(slug);
+      decisions.set(slug, { fullName: slug, mode: activeMode, action: act, note: existing?.note });
+    }
+    render();
+    void persistDraft();
+  });
+
+  els.bulkSend().addEventListener('click', async () => {
+    const selected = [...checkedRepos];
+    if (!selected.length || !canMessage) return;
+    await app.sendMessage({
+      role: 'user',
+      content: [{ type: 'text', text: `Review selected repositories (${selected.length}): ${selected.join(', ')}` }]
+    });
+  });
+
   els.modeBtn().addEventListener('click', () => {
     activeMode = activeMode === 'audit' ? 'triage' : 'audit';
     els.modeBtn().textContent = activeMode === 'audit' ? 'Mode: Portfolio Audit' : 'Mode: Repo Triage';
@@ -512,6 +757,10 @@ async function init() {
       render();
     } else if (ev.key === 'k' && renderedRepos.length) {
       selectedIndex = Math.max(0, selectedIndex - 1);
+      render();
+    } else if (ev.key === 'n' && selectedIndex >= 0 && renderedRepos[selectedIndex]) {
+      const target = renderedRepos[selectedIndex].full_name;
+      activeNoteRepo = activeNoteRepo === target ? null : target;
       render();
     } else if (['1', '2', '3', '4'].includes(ev.key) && selectedIndex >= 0 && renderedRepos[selectedIndex]) {
       toggleTag(renderedRepos[selectedIndex].full_name, ACTIONS[Number(ev.key) - 1]);
@@ -547,6 +796,7 @@ async function init() {
   canMessage = Boolean(caps.message);
   if (!canMessage) {
     els.sendSummaryBtn().hidden = true;
+    els.bulkSend().hidden = true;
   }
 }
 

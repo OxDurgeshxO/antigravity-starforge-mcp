@@ -13,7 +13,8 @@ import {
   scoreRepoReadiness,
   saveRepoTriageDraft,
   loadRepoTriageDraft,
-  computeRepoSnapshotDelta
+  computeRepoSnapshotDelta,
+  loadRepoTrendHistory
 } from '../src/core/github-repos.mjs';
 
 describe('GitHubRepos — all owned repos, filtering, sorting & caching', () => {
@@ -142,6 +143,9 @@ describe('GitHubRepos — all owned repos, filtering, sorting & caching', () => 
       const d2 = await gr.getDailyDelta({ dataRoot: tmp });
       assert.equal(d2.previousTotal, d1.totalRepos);
       assert.equal(d2.delta.added.length, 0);
+      const trend = await loadRepoTrendHistory({ dataRoot: tmp });
+      assert.ok(trend.entries.length >= 2);
+      assert.equal(typeof trend.readinessDelta, 'number');
     } finally {
       await fs.rm(tmp, { recursive: true, force: true });
     }
