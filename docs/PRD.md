@@ -1,10 +1,10 @@
 # PRD — antigravity-stackforge-mcp
 
 ## Status
-Active — Staged Implementation (`2026-11-30`)
+Implemented & Verified (`v0.1.0`, `2026-12-01`)
 
 ## Summary
-**StackForge** (`antigravity-stackforge-mcp`) is the third companion plugin in the Antigravity Forge trilogy alongside [`starforge`](../../starforge/plugin.json) and [`repoforge`](../../repoforge/plugin.json). It provides read-only ecosystem intelligence, live drift/health diagnostics, an intent-routing simulator, and an interactive SEP-1865 `ui://stackforge/workbench.html` Workbench separating **Skills**, **MCP Servers**, **Plugins**, **CLIs & Scripts**, **Extensions**, **6-Level Hierarchy**, **Frameworks & Harnesses**, **Rules & Hooks**, and **Governance & Drift**.
+**StackForge** (`antigravity-stackforge-mcp`) is the third companion plugin in the Antigravity Forge trilogy alongside `starforge` (`antigravity-starforge-mcp`) and `repoforge` (`antigravity-repoforge-mcp`). It provides read-only ecosystem intelligence, live drift/health diagnostics, an intent-routing simulator, and an interactive SEP-1865 `ui://stackforge/workbench.html` Workbench separating **Skills**, **MCP Servers**, **Plugins**, **CLIs & Scripts**, **Extensions**, **6-Level Hierarchy**, **Frameworks & Harnesses**, **Rules & Hooks**, and **Governance & Drift**.
 
 ## Acceptance Criteria (`FR-001`..`FR-007`)
 - `FR-001`: Enumerate and separate all ecosystem categories cleanly (`skills`, `mcps`, `plugins`, `clis`, `extensions`, `hierarchy`, `frameworks`, `harnesses`, `rules`, `hooks`, `agents`, `sidecars`) with graceful `EPERM`/sandbox degradation.
