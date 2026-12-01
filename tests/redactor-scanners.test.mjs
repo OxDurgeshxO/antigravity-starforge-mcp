@@ -103,6 +103,7 @@ describe('Stage 1 — Secret Shield & Parsers', () => {
 
   it('formats file URIs cleanly on Windows and POSIX paths', () => {
     assert.equal(toFileUri('C:\\Users\\Durgesh\\test.md'), 'file:///C:/Users/Durgesh/test.md');
+    assert.equal(toFileUri('/home/user/test.md'), 'file:///home/user/test.md');
   });
 });
 

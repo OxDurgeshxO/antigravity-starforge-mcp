@@ -188,10 +188,13 @@ export function parseFrontmatter(text) {
 }
 
 /**
- * Convert local filesystem path to normalized file:/// URI.
+ * Convert local filesystem path to normalized file:/// URI across Windows and POSIX hosts.
  */
 export function toFileUri(filePath) {
   if (!filePath) return null;
+  const raw = String(filePath).replace(/\\/g, '/');
+  if (/^[A-Za-z]:\//.test(raw)) return `file:///${raw}`;
+  if (raw.startsWith('/')) return `file://${raw}`;
   const resolved = path.resolve(filePath).replace(/\\/g, '/');
   return resolved.startsWith('/') ? `file://${resolved}` : `file:///${resolved}`;
 }
