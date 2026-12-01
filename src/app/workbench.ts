@@ -57,6 +57,15 @@ interface Decision {
 }
 
 const app = new App({ name: 'RepoForge', version: '0.3.0' }, {});
+const AUX_PANE_RESULT_SCHEMA = {
+  '~standard': {
+    version: 1 as const,
+    vendor: 'antigravity',
+    validate: (value: unknown) => ({
+      value: (value && typeof value === 'object' ? value : {}) as { isError?: boolean }
+    })
+  }
+};
 const DAILY_MS = 24 * 60 * 60 * 1000;
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const ACTIONS: RepoAction[] = ['keep', 'polish', 'archive', 'remove'];
@@ -584,7 +593,7 @@ function render() {
               method: 'com.google.antigravity/toggle-aux-pane',
               params: { tabType: 'fileView', uri: repo.localReadmeUri }
             },
-            { parse: (v: unknown) => v as { isError?: boolean } }
+            AUX_PANE_RESULT_SCHEMA
           );
           if (res?.isError) setStatus(`Could not open ${repo.name}/README.md in side pane.`);
         } catch {
@@ -829,11 +838,16 @@ async function syncActiveView({ refresh = false } = {}) {
 
   try {
     setStatus(refresh ? 'Refreshing all live GitHub repositories…' : 'Loading repositories…');
+    const prevType = els.typeFilter().value;
     const res = await app.callServerTool({
-      name: 'repos_list_all',
-      arguments: { type: 'all', sort: els.sortSelect().value || 'updated', perPage: 200, refresh }
+      name: 'open_repos_workbench',
+      arguments: { type: 'all', sort: els.sortSelect().value || 'updated', mode: activeMode, refresh }
     });
     hydrateData((res as any)?.structuredContent);
+    if (prevType && prevType !== 'all') {
+      els.typeFilter().value = prevType;
+      render();
+    }
     markSynced(refresh ? `Refreshed ${allRepos.length} repositories` : `Showing ${allRepos.length} repositories`);
   } catch (err: any) {
     setStatus(`Sync error: ${err?.message ?? String(err)}`);

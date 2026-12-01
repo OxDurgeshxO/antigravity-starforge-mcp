@@ -125,6 +125,9 @@ describe('MCP Protocol & SEP-1865 live stdio verification', () => {
     assert.ok(item.text.includes('id="sort-select"'), 'Sort selector missing');
     assert.ok(item.text.includes('id="bulk-apply"'), 'Bulk triage bar missing');
     assert.ok(item.text.includes('visibilitychange'), 'Daily auto-refresh visibility handler missing');
+    assert.ok(item.text.includes('open_repos_workbench'), 'UI Refresh must invoke open_repos_workbench to preserve local drift');
+    assert.ok(item.text.includes('~standard'), 'toggle-aux-pane request must pass a Standard Schema validator');
+    assert.ok(!item.text.includes('{parse:'), 'Invalid {parse:} schema passed to Protocol.request');
     assert.ok(Buffer.byteLength(item.text, 'utf8') < 10 * 1024 * 1024);
   });
 

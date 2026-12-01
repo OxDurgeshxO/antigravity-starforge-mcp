@@ -17,3 +17,4 @@
 - [x] Add GitHub Actions CI workflow (`.github/workflows/ci.yml`) and push to private repo
 - [x] Stage 1–4 upgrades: persistent triage state, daily snapshot delta, 52w commit pulse, CI rollup pills, Fix Gaps action, hotkeys, guarded `repo_update_metadata` (`15/15` tests)
 - [x] Major v0.3.0 upgrades: local git drift, security posture score, CI log inspector, BM25 search, hygiene scaffolder, profile showcase, notes, bulk bar (`19/19` tests)
+- [x] Reliability & UI fixes: Standard Schema `toggle-aux-pane`, Refresh preserving drift/README via `open_repos_workbench`, `#inflight` GraphQL dedup, `GITHUB_PERSONAL_ACCESS_TOKEN` fallback, `gh` topic replacement via REST PUT (`21/21` tests)

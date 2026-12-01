@@ -228,7 +228,8 @@ export function createRepoforgeServer(reposClient = new GitHubRepos()) {
       annotations: { readOnlyHint: true },
       _meta: {
         ui: {
-          resourceUri: APP_URI
+          resourceUri: APP_URI,
+          visibility: ['model', 'app']
         },
         'com.google.antigravity/ui': {
           entrypoints: [

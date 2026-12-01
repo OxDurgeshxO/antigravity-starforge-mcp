@@ -369,3 +369,92 @@ describe('Major Upgrades — Security Score, BM25 Search, Local Drift, CI Logs, 
     assert.ok(showcase.markdown.includes('agy-forge'));
   });
 });
+
+describe('Regression fixes — inflight dedup, token fallback & topic replacement', () => {
+  it('deduplicates concurrent listAll + languageSummary calls into one GraphQL fetch', async () => {
+    let calls = 0;
+    const gr = new GitHubRepos({
+      _ghRunner: async () => {
+        calls++;
+        await new Promise((r) => setTimeout(r, 25));
+        return {
+          stdout: JSON.stringify({
+            data: {
+              viewer: {
+                login: 'OxDurgeshxO',
+                repositories: {
+                  totalCount: 1,
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                  nodes: [
+                    {
+                      name: 'agy-forge',
+                      nameWithOwner: 'OxDurgeshxO/agy-forge',
+                      url: 'https://github.com/OxDurgeshxO/agy-forge',
+                      description: 'Owned repository',
+                      isPrivate: false,
+                      isFork: false,
+                      isArchived: false,
+                      isTemplate: false,
+                      stargazerCount: 1,
+                      forkCount: 0,
+                      pushedAt: '2026-12-01T10:00:00Z',
+                      updatedAt: '2026-12-01T10:00:00Z',
+                      primaryLanguage: { name: 'JavaScript', color: '#f1e05a' },
+                      licenseInfo: { spdxId: 'MIT', name: 'MIT License' },
+                      repositoryTopics: { nodes: [] },
+                      issues: { totalCount: 0 },
+                      pullRequests: { totalCount: 0 },
+                      readme: { byteSize: 100 },
+                      defaultBranchRef: { target: { history: { nodes: [] } } }
+                    }
+                  ]
+                }
+              }
+            }
+          })
+        };
+      }
+    });
+
+    const [listing, summary] = await Promise.all([
+      gr.listAll({ refresh: true }),
+      gr.languageSummary({ refresh: true })
+    ]);
+    assert.equal(listing.totalCount, 1);
+    assert.equal(summary.totalRepos, 1);
+    assert.equal(calls, 1);
+  });
+
+  it('uses GITHUB_PERSONAL_ACCESS_TOKEN fallback when GITHUB_TOKEN is unset and replaces/clears topics via gh REST PUT', async () => {
+    const prevGhToken = process.env.GITHUB_TOKEN;
+    const prevPat = process.env.GITHUB_PERSONAL_ACCESS_TOKEN;
+    try {
+      delete process.env.GITHUB_TOKEN;
+      process.env.GITHUB_PERSONAL_ACCESS_TOKEN = 'pat_test_fallback';
+      const grToken = new GitHubRepos();
+      assert.equal(grToken.hasToken(), true);
+    } finally {
+      if (prevGhToken === undefined) delete process.env.GITHUB_TOKEN;
+      else process.env.GITHUB_TOKEN = prevGhToken;
+      if (prevPat === undefined) delete process.env.GITHUB_PERSONAL_ACCESS_TOKEN;
+      else process.env.GITHUB_PERSONAL_ACCESS_TOKEN = prevPat;
+    }
+
+    const calls = [];
+    const grGh = new GitHubRepos({
+      _ghRunner: async (args, opts) => {
+        calls.push({ args, input: opts?.input });
+        return { stdout: '{}' };
+      }
+    });
+    await grGh.updateRepoMetadata({
+      fullName: 'OxDurgeshxO/agy-forge',
+      topics: [],
+      confirm: true
+    });
+    assert.equal(calls.length, 1);
+    assert.ok(calls[0].args.includes('/repos/OxDurgeshxO/agy-forge/topics'));
+    assert.ok(calls[0].args.includes('PUT'));
+    assert.deepEqual(JSON.parse(calls[0].input), { names: [] });
+  });
+});

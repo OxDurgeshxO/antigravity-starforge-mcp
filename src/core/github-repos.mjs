@@ -448,12 +448,23 @@ export class GitHubRepos {
   #token;
   #mock;
   #cache = new LRUCache();
+  #inflight = new Map();
   #ghRunner;
 
-  constructor({ token = process.env.GITHUB_TOKEN ?? '', _mock = false, _ghRunner } = {}) {
+  constructor({ token, _mock = false, _ghRunner } = {}) {
     this.#mock = Boolean(_mock || process.env.REPOFORGE_MOCK === '1');
-    this.#token = token;
-    this.#ghRunner = _ghRunner ?? ((args) => execFile('gh', args, { shell: false, timeout: 10000 }));
+    this.#token = token ?? (_ghRunner ? '' : (process.env.GITHUB_TOKEN || process.env.GITHUB_PERSONAL_ACCESS_TOKEN || ''));
+    this.#ghRunner = _ghRunner ?? ((args, { input } = {}) => new Promise((resolve, reject) => {
+      const child = execFileCb('gh', args, { shell: false, timeout: 25000 }, (err, stdout, stderr) => {
+        if (err) reject(err);
+        else resolve({ stdout, stderr });
+      });
+      if (input !== undefined) child.stdin?.end(input);
+    }));
+  }
+
+  hasToken() {
+    return Boolean(this.#token);
   }
 
   cacheStats() {
@@ -469,9 +480,23 @@ export class GitHubRepos {
       const cached = this.#cache.get(key);
       if (cached !== undefined) return cached;
     }
-    const value = await loader();
-    this.#cache.set(key, value);
-    return value;
+    const existing = this.#inflight.get(key);
+    if (existing && (!refresh || existing.refresh)) {
+      return existing.promise;
+    }
+    const promise = (async () => {
+      try {
+        const value = await loader();
+        this.#cache.set(key, value);
+        return value;
+      } finally {
+        if (this.#inflight.get(key)?.promise === promise) {
+          this.#inflight.delete(key);
+        }
+      }
+    })();
+    this.#inflight.set(key, { promise, refresh });
+    return promise;
   }
 
   async #runGraphql(query, variables = {}) {
@@ -512,23 +537,23 @@ export class GitHubRepos {
           Accept: 'application/vnd.github+json',
           'X-GitHub-Api-Version': '2022-11-28',
           'User-Agent': 'antigravity-repoforge-mcp',
-          ...(body ? { 'Content-Type': 'application/json' } : {})
+          ...(body !== undefined ? { 'Content-Type': 'application/json' } : {})
         },
-        ...(body ? { body: JSON.stringify(body) } : {})
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {})
       });
       if (!res.ok) throw new Error(`GitHub API ${res.status}`);
-      return res.json();
+      const text = await res.text();
+      return text.trim() ? JSON.parse(text) : {};
     }
     const args = ['api', apiPath];
     if (method !== 'GET') args.push('-X', method);
-    if (body) {
-      for (const [k, v] of Object.entries(body)) {
-        if (typeof v === 'boolean') args.push('-F', `${k}=${v}`);
-        else if (typeof v === 'string') args.push('-f', `${k}=${v}`);
-      }
+    if (body !== undefined) {
+      args.push('--input', '-');
+      const { stdout } = await this.#ghRunner(args, { input: JSON.stringify(body) });
+      return stdout.trim() ? JSON.parse(stdout) : {};
     }
     const { stdout } = await this.#ghRunner(args);
-    return JSON.parse(stdout);
+    return stdout.trim() ? JSON.parse(stdout) : {};
   }
 
   async #fetchAllOwned({ refresh = false } = {}) {
@@ -737,13 +762,7 @@ export class GitHubRepos {
     }
     if (Array.isArray(topics)) {
       const cleanTopics = topics.map((t) => sanitizeText(String(t), 50).toLowerCase()).filter(Boolean).slice(0, 20);
-      if (this.#token) {
-        await this.#runRest(`/repos/${fullName}/topics`, { method: 'PUT', body: { names: cleanTopics } });
-      } else {
-        const args = ['repo', 'edit', fullName];
-        for (const t of cleanTopics) args.push('--add-topic', t);
-        if (cleanTopics.length) await this.#ghRunner(args);
-      }
+      await this.#runRest(`/repos/${fullName}/topics`, { method: 'PUT', body: { names: cleanTopics } });
     }
     this.clearCache();
     return { ok: true, fullName, updated: { ...patchBody, topics } };
