@@ -1,0 +1,23 @@
+{
+  "name": "antigravity-stackforge-mcp",
+  "version": "0.1.0",
+  "description": "MCP server & SEP-1865 Workbench for all Antigravity Skills, MCPs, CLIs, Plugins, Extensions, Hierarchy, Frameworks, and Harnesses",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "main": "dist/server.mjs",
+  "scripts": {
+    "start": "node src/mcp/server.mjs",
+    "build": "node scripts/build.mjs",
+    "typecheck": "node --check src/core/redactor.mjs && node --check src/mcp/server.mjs && node --check scripts/build.mjs",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "keywords": ["mcp", "antigravity", "skills", "plugins", "governance", "sep-1865"],
+  "license": "MIT",
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "^2.0.4",
+    "@modelcontextprotocol/sdk": "^1.32.2"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}
