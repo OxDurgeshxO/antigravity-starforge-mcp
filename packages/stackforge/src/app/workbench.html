@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>StackForge Workbench</title>
+<style>
+  :root {
+    --bg: var(--color-background-primary, #11151c);
+    --surface: var(--color-background-secondary, #1a212d);
+    --surface-alt: var(--color-background-tertiary, #222b3a);
+    --border: var(--color-border-primary, #2e3848);
+    --text: var(--color-text-primary, #e6edf3);
+    --muted: var(--color-text-secondary, #9aa4b2);
+    --accent: #38bdf8;
+    --keep: #3fb950;
+    --audit: #d29922;
+    --consolidate: #60a5fa;
+    --archive: #f85149;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: var(--bg); color: var(--text); font-family: var(--font-sans, system-ui, sans-serif); font-size: 13px; min-height: 100vh; }
+  header { background: var(--surface); border-bottom: 1px solid var(--border); padding: 10px 16px; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  header h1 { font-size: 15px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+  .header-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .badge { background: var(--accent); color: #0c1219; border-radius: 999px; padding: 2px 9px; font-size: 11px; font-weight: 700; }
+  .summary-pill { border: 1px solid var(--border); color: var(--muted); border-radius: 999px; padding: 2px 8px; font-size: 11px; }
+  .summary-pill.ok { border-color: var(--keep); color: var(--keep); }
+  .summary-pill.warn { border-color: var(--audit); color: var(--audit); }
+  .tabs { background: var(--surface); border-bottom: 1px solid var(--border); padding: 6px 16px 0; display: flex; gap: 4px; overflow-x: auto; }
+  .tab-btn { background: transparent; border: 1px solid transparent; border-bottom: none; color: var(--muted); padding: 7px 11px; border-radius: 6px 6px 0 0; cursor: pointer; font-size: 12px; font-weight: 500; white-space: nowrap; }
+  .tab-btn:hover { color: var(--text); }
+  .tab-btn.active { background: var(--bg); color: var(--accent); border-color: var(--border); }
+  .toolbar { padding: 8px 16px; display: flex; flex-wrap: wrap; gap: 8px; border-bottom: 1px solid var(--border); align-items: center; }
+  .sub-pills { display: flex; flex-wrap: wrap; gap: 5px; }
+  .sub-pill { background: var(--surface); border: 1px solid var(--border); color: var(--muted); border-radius: 999px; padding: 3px 9px; font-size: 11px; cursor: pointer; }
+  .sub-pill.active { background: var(--accent); color: #0c1219; border-color: var(--accent); font-weight: 600; }
+  input[type="text"], .mode-btn { background: var(--surface); border: 1px solid var(--border); color: var(--text); border-radius: 6px; padding: 5px 9px; font-size: 12px; }
+  input[type="text"] { flex: 1; min-width: 180px; }
+  .mode-btn { cursor: pointer; }
+  .mode-btn:disabled { opacity: 0.6; cursor: wait; }
+  .status { padding: 6px 16px; font-size: 11px; color: var(--muted); display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  main { padding: 10px 16px 72px; display: flex; flex-direction: column; gap: 8px; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 10px 14px; display: flex; flex-direction: column; gap: 6px; }
+  .card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  .card-top { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; flex-wrap: wrap; }
+  .card-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+  .item-name { font-weight: 600; color: var(--accent); font-size: 13px; background: none; border: none; padding: 0; cursor: pointer; text-align: left; font-family: inherit; }
+  .pill { border: 1px solid var(--border); border-radius: 999px; padding: 1px 6px; font-size: 10px; color: var(--muted); }
+  .pill.ok { border-color: var(--keep); color: var(--keep); }
+  .pill.warn { border-color: var(--audit); color: var(--audit); }
+  .pill.danger { border-color: var(--archive); color: var(--archive); }
+  .pill.info { border-color: var(--consolidate); color: var(--consolidate); }
+  .item-desc { color: var(--muted); font-size: 12px; }
+  .item-meta { display: flex; flex-wrap: wrap; gap: 10px; font-size: 11px; color: var(--muted); }
+  .item-note { color: var(--accent); font-size: 11px; }
+  .actions { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }
+  .btn { border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; cursor: pointer; font-size: 11px; background: transparent; color: var(--text); }
+  .btn.keep.active { background: var(--keep); color: #0c1219; border-color: var(--keep); }
+  .btn.audit.active { background: var(--audit); color: #0c1219; border-color: var(--audit); }
+  .btn.consolidate.active { background: var(--consolidate); color: #0c1219; border-color: var(--consolidate); }
+  .btn.archive.active { background: var(--archive); color: #fff; border-color: var(--archive); }
+  .btn.open-btn { border-color: var(--accent); color: var(--accent); }
+  .inline-panel { border-top: 1px solid var(--border); padding-top: 8px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: 8px; }
+  .kpi-box { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; cursor: pointer; text-align: left; }
+  .kpi-box:hover { border-color: var(--accent); }
+  .kpi-label { font-size: 11px; color: var(--muted); }
+  .kpi-val { font-size: 18px; font-weight: 700; color: var(--text); margin-top: 2px; }
+  .kpi-sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+  .sim-box { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+  .sim-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .trilogy-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; }
+  .diag-out { background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 8px; font-family: ui-monospace, SFMono-Regular, monospace; font-size: 11px; color: var(--muted); white-space: pre-wrap; max-height: 180px; overflow: auto; }
+  .dep-svg { width: 100%; min-height: 280px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; }
+  .chk-wrap { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 2px 8px; cursor: pointer; }
+  .bar-track { height: 6px; background: var(--surface-alt); border-radius: 999px; overflow: hidden; margin-top: 4px; }
+  .bar-fill { height: 100%; background: var(--accent); }
+  .save-bar { position: fixed; bottom: 0; left: 0; right: 0; background: var(--surface); border-top: 1px solid var(--border); padding: 8px 16px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .hotkey-hint { font-size: 10px; color: var(--muted); }
+  .save-actions { display: flex; gap: 8px; }
+  .save-btn { background: var(--accent); color: #0c1219; border: none; border-radius: 6px; padding: 6px 14px; font-weight: 600; cursor: pointer; font-size: 12px; }
+  .loading { padding: 28px; text-align: center; color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>StackForge Workbench</h1>
+  <div class="header-meta">
+    <span class="summary-pill ok" id="health-pill">Score: —</span>
+    <span class="summary-pill" id="rules-pill">Rules: —</span>
+    <span class="summary-pill" id="trend-pill">Delta: —</span>
+    <span class="badge" id="count">waiting</span>
+  </div>
+</header>
+<nav class="tabs" id="tabs" role="tablist" aria-label="Ecosystem Categories"></nav>
+<div class="toolbar">
+  <input type="text" id="search" placeholder="Filter active category (/ to focus)…">
+  <div class="sub-pills" id="sub-pills"></div>
+  <button type="button" id="refresh-btn" class="mode-btn" title="Bypass 5-minute cache and re-scan ecosystem">Refresh</button>
+</div>
+<div class="status"><span id="status">Connecting to Antigravity MCP host…</span><span id="tag-summary"></span></div>
+<main id="content"><div class="loading">Awaiting StackForge scan…</div></main>
+<div class="save-bar">
+  <span class="hotkey-hint">Keys: / search · j/k move · 1-4 tag · n note</span>
+  <div class="save-actions">
+    <button type="button" id="send-plan" class="btn">Send Plan to Chat</button>
+    <button type="button" id="save-draft" class="save-btn">Save Draft</button>
+  </div>
+</div>
+<!-- WORKBENCH_BUNDLE -->
+</body>
+</html>
