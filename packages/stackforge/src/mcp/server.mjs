@@ -51,8 +51,8 @@ async function loadWorkbenchHtml() {
   return html;
 }
 
-export function createStackforgeServer(engine = new StackForgeEngine()) {
-  const server = new McpServer(
+export function createStackforgeServer(engine = new StackForgeEngine(), existingServer = null) {
+  const server = existingServer ?? new McpServer(
     {
       name: 'antigravity-stackforge-mcp',
       version: '0.1.0'
@@ -379,7 +379,7 @@ export function createStackforgeServer(engine = new StackForgeEngine()) {
 }
 
 const isEntrypoint = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
-if (isEntrypoint) {
+if (isEntrypoint && process.env.FORGE_UNIFIED !== '1') {
   const server = createStackforgeServer();
   const transport = new StdioServerTransport();
   process.on('SIGINT', async () => { await server.close(); process.exit(0); });

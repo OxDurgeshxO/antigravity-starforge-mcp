@@ -22,6 +22,17 @@ npm test           # 20 unit + live stdio SEP-1865 tests (STARFORGE_MOCK=1)
 - `app_save_triage_draft` (`visibility: ["app"]`, writes markdown + JSON state strictly inside `scratch/`)
 - Resource: `ui://starforge/workbench.html` (`text/html;profile=mcp-app`, strict `default-src 'none'` CSP)
 
+## Unified server (StarForge + RepoForge + StackForge)
+
+One stdio server with all 35 tools and the three workbenches (`ui://starforge|repoforge|stackforge/workbench.html`).
+
+```bash
+npm run build:unified   # writes dist/*.html and dist/unified.mjs (inside dist/ only)
+npm run start:unified   # node dist/unified.mjs
+```
+
+Offline demo: set `STARFORGE_MOCK=1 REPOFORGE_MOCK=1 STACKFORGE_MOCK=1`. The original per-package servers still work unchanged.
+
 ## Documentation
 
 See `docs/`: [PRD](docs/PRD.md), [ARCHITECTURE](docs/ARCHITECTURE.md), [RULES](docs/RULES.md), [DESIGN](docs/DESIGN.md), [TASKS](docs/TASKS.md), [MEMORY](docs/MEMORY.md).
