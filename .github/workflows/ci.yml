@@ -11,8 +11,15 @@ permissions:
 
 jobs:
   verify:
-    name: Typecheck, Build & Test
+    name: Typecheck, Build & Test (${{ matrix.dir }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        dir: [".", "packages/repoforge", "packages/stackforge"]
+    defaults:
+      run:
+        working-directory: ${{ matrix.dir }}
 
     steps:
       - name: Checkout repository
@@ -23,6 +30,7 @@ jobs:
         with:
           node-version: "22"
           cache: npm
+          cache-dependency-path: ${{ matrix.dir }}/package-lock.json
 
       - name: Install dependencies
         run: npm ci
@@ -32,6 +40,10 @@ jobs:
 
       - name: Build single-file Workbench UI and server bundle
         run: npm run build
+
+      - name: Build unified server bundle
+        if: matrix.dir == '.'
+        run: npm run build:unified
 
       - name: Run MCP protocol and unit tests
         run: npm test
