@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RepoForge Workbench</title>
+<style>
+  :root {
+    --bg: var(--color-background-primary, #0d1117);
+    --surface: var(--color-background-secondary, #161b22);
+    --border: var(--color-border-primary, #30363d);
+    --text: var(--color-text-primary, #e6edf3);
+    --muted: var(--color-text-secondary, #8b949e);
+    --accent: #2f81f7;
+    --keep: #3fb950;
+    --polish: #d29922;
+    --archive: #f85149;
+    --remove: #8b949e;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: var(--bg); color: var(--text); font-family: var(--font-sans, system-ui, sans-serif); font-size: 13px; min-height: 100vh; }
+  header { background: var(--surface); border-bottom: 1px solid var(--border); padding: 12px 16px; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  header h1 { font-size: 15px; font-weight: 600; }
+  .header-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .badge { background: var(--accent); color: #fff; border-radius: 999px; padding: 2px 9px; font-size: 11px; font-weight: 700; }
+  .summary-pill { border: 1px solid var(--border); color: var(--muted); border-radius: 999px; padding: 2px 8px; font-size: 11px; }
+  .toolbar, .bulk-bar { padding: 8px 16px; display: flex; flex-wrap: wrap; gap: 8px; border-bottom: 1px solid var(--border); align-items: center; }
+  .bulk-bar { background: var(--surface); font-size: 12px; }
+  input[type="text"], select, .mode-btn { background: var(--surface); border: 1px solid var(--border); color: var(--text); border-radius: 6px; padding: 5px 9px; font-size: 12px; }
+  .mode-btn { cursor: pointer; }
+  .mode-btn:disabled { opacity: 0.6; cursor: wait; }
+  input[type="text"] { flex: 1; min-width: 150px; }
+  .status { padding: 6px 16px; font-size: 11px; color: var(--muted); display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .repo-list { padding: 10px 16px 68px; display: flex; flex-direction: column; gap: 8px; }
+  .repo-card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+  .repo-card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  .card-main { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
+  .card-left { display: flex; gap: 10px; align-items: flex-start; flex: 1; min-width: 0; }
+  .select-cb { margin-top: 3px; cursor: pointer; }
+  .repo-info { flex: 1; min-width: 0; }
+  .repo-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+  .repo-name { font-weight: 600; color: var(--accent); font-size: 13px; text-decoration: none; cursor: pointer; background: none; border: none; padding: 0; font-family: inherit; }
+  .pill { border: 1px solid var(--border); border-radius: 999px; padding: 1px 7px; font-size: 10px; color: var(--muted); font-weight: 500; }
+  .pill.private { border-color: #d29922; color: #d29922; }
+  .pill.archived { border-color: #f85149; color: #f85149; }
+  .pill.score-ok { border-color: #3fb950; color: #3fb950; }
+  .pill.score-gap { border-color: #d29922; color: #d29922; }
+  .pill.ci-pass { border-color: #3fb950; color: #3fb950; }
+  .pill.ci-fail { border-color: #f85149; color: #f85149; }
+  .repo-desc { color: var(--muted); font-size: 12px; margin-top: 4px; }
+  .repo-gaps { color: #d29922; font-size: 11px; margin-top: 4px; }
+  .repo-note { color: var(--accent); font-size: 11px; margin-top: 4px; }
+  .repo-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 7px; font-size: 11px; color: var(--muted); }
+  .lang-item { display: inline-flex; align-items: center; gap: 5px; }
+  .lang-dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; background: #8b949e; }
+  .right-col { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; flex-shrink: 0; }
+  .sparkline { width: 96px; height: 22px; }
+  .actions { display: flex; gap: 5px; flex-wrap: wrap; justify-content: flex-end; }
+  .btn { border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; cursor: pointer; font-size: 11px; background: transparent; color: var(--text); }
+  .btn.keep.active { background: var(--keep); color: #0c1219; border-color: var(--keep); }
+  .btn.polish.active { background: var(--polish); color: #0c1219; border-color: var(--polish); }
+  .btn.archive.active { background: var(--archive); color: #fff; border-color: var(--archive); }
+  .btn.remove.active { background: var(--remove); color: #0c1219; border-color: var(--remove); }
+  .btn.fix-btn { border-color: var(--polish); color: var(--polish); }
+  .btn.edit-btn { border-color: var(--accent); color: var(--accent); }
+  .pill.drift-warn { border-color: #d29922; color: #d29922; }
+  .pill.drift-ok { border-color: #3fb950; color: #3fb950; }
+  .showcase-box { margin: 8px 16px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; display: none; flex-direction: column; gap: 8px; }
+  .showcase-box.open { display: flex; }
+  .showcase-pre { white-space: pre-wrap; font-family: ui-monospace, monospace; font-size: 11px; color: var(--text); max-height: 220px; overflow: auto; }
+  .inline-panel { border-top: 1px solid var(--border); padding-top: 8px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .chk-lbl { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--muted); }
+  .save-bar { position: fixed; bottom: 0; left: 0; right: 0; background: var(--surface); border-top: 1px solid var(--border); padding: 8px 16px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .hotkey-hint { font-size: 10px; color: var(--muted); }
+  .save-actions { display: flex; gap: 8px; }
+  .save-btn { background: var(--accent); color: #fff; border: none; border-radius: 6px; padding: 6px 14px; font-weight: 600; cursor: pointer; font-size: 12px; }
+  .loading { padding: 28px; text-align: center; color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>RepoForge Workbench</h1>
+  <div class="header-meta">
+    <span class="summary-pill" id="split-pill">Public / Private</span>
+    <span class="summary-pill" id="health-pill">Readiness</span>
+    <span class="summary-pill" id="trend-pill">Trend: —</span>
+    <span class="badge" id="count">waiting</span>
+  </div>
+</header>
+<div class="toolbar">
+  <input type="text" id="search" placeholder="Find a repository (/ to focus)…">
+  <select id="type-filter" aria-label="Filter by repository type">
+    <option value="all">Type: All</option>
+    <option value="public">Public</option>
+    <option value="private">Private</option>
+    <option value="sources">Sources</option>
+    <option value="forks">Forks</option>
+    <option value="archived">Archived</option>
+    <option value="templates">Templates</option>
+  </select>
+  <select id="lang-filter" aria-label="Filter by language"><option value="">All Languages</option></select>
+  <select id="status-filter" aria-label="Filter by triage or health status">
+    <option value="">All Health</option>
+    <option value="gaps">Needs Polish (&lt;10/10)</option>
+    <option value="stale">Stale (&gt;90d)</option>
+    <option value="untriaged">Untriaged</option>
+    <option value="keep">Keep</option>
+    <option value="polish">Polish</option>
+    <option value="archive">Archive</option>
+    <option value="remove">Remove</option>
+  </select>
+  <select id="sort-select" aria-label="Sort repositories">
+    <option value="updated">Sort: Last updated</option>
+    <option value="name">Sort: Name</option>
+    <option value="stars">Sort: Stars</option>
+    <option value="readiness">Sort: Readiness</option>
+  </select>
+  <button type="button" id="mode-toggle" class="mode-btn">Mode: Portfolio Audit</button>
+  <button type="button" id="refresh-btn" class="mode-btn" title="Bypass 5-minute cache and sync live GitHub repositories">Refresh</button>
+</div>
+<div class="bulk-bar">
+  <button type="button" id="bulk-select-vis" class="btn">Select Visible</button>
+  <button type="button" id="bulk-clear" class="btn">Clear (0)</button>
+  <select id="bulk-action" aria-label="Bulk triage action">
+    <option value="keep">keep</option>
+    <option value="polish">polish</option>
+    <option value="archive">archive</option>
+    <option value="remove">remove</option>
+  </select>
+  <button type="button" id="bulk-apply" class="btn">Apply to Selected</button>
+  <button type="button" id="bulk-send" class="btn">Send Selected to Chat</button>
+  <button type="button" id="showcase-btn" class="btn">Profile Showcase</button>
+</div>
+<div class="showcase-box" id="showcase-box">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+    <strong>Profile README Showcase</strong>
+    <div style="display:flex;gap:6px;">
+      <button type="button" id="showcase-send" class="btn edit-btn">Send to Chat</button>
+      <button type="button" id="showcase-close" class="btn">Close</button>
+    </div>
+  </div>
+  <pre class="showcase-pre" id="showcase-pre"></pre>
+</div>
+<div class="status"><span id="status">Connecting to Antigravity MCP host…</span><span id="tag-summary"></span></div>
+<main class="repo-list" id="repo-list"><div class="loading">Awaiting tool result…</div></main>
+<div class="save-bar">
+  <span class="hotkey-hint">Keys: / search · j/k move · 1-4 tag · n note</span>
+  <div class="save-actions">
+    <button type="button" id="send-summary" class="btn">Send Summary to Chat</button>
+    <button type="button" id="save-draft" class="save-btn">Save Draft</button>
+  </div>
+</div>
+<!-- WORKBENCH_BUNDLE -->
+</body>
+</html>
