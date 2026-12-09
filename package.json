@@ -8,6 +8,8 @@
   "scripts": {
     "start": "node src/mcp/server.mjs",
     "build": "node scripts/build.mjs",
+    "build:unified": "node scripts/build-unified.mjs",
+    "start:unified": "node dist/unified.mjs",
     "typecheck": "node --check src/core/github-stars.mjs && node --check src/mcp/server.mjs && node --check scripts/build.mjs",
     "test": "node --test tests/*.test.mjs"
   },

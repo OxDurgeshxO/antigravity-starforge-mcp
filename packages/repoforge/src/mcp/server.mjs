@@ -36,8 +36,8 @@ async function loadWorkbenchHtml() {
   return html;
 }
 
-export function createRepoforgeServer(reposClient = new GitHubRepos()) {
-  const server = new McpServer(
+export function createRepoforgeServer(reposClient = new GitHubRepos(), existingServer = null) {
+  const server = existingServer ?? new McpServer(
     {
       name: 'antigravity-repoforge-mcp',
       version: '0.3.0'
@@ -487,7 +487,7 @@ export function createRepoforgeServer(reposClient = new GitHubRepos()) {
 }
 
 const isEntrypoint = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
-if (isEntrypoint) {
+if (isEntrypoint && process.env.FORGE_UNIFIED !== '1') {
   const server = createRepoforgeServer();
   const transport = new StdioServerTransport();
   process.on('SIGINT', async () => { await server.close(); process.exit(0); });
