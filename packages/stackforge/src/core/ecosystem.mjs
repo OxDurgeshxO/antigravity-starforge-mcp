@@ -301,15 +301,19 @@ export class StackForgeEngine {
       };
     }
     const roots = resolveRoots(this.#opts);
+    const platform = this.#opts._platform ?? process.platform;
     const map = {
       harness: [process.execPath, [path.join(roots.configRoot, 'skills', 'enterprise-harness', 'harness.mjs'), '--all'], roots.configRoot],
       'workspace-fast': [process.execPath, [path.join(roots.configRoot, 'tests', 'run_all.mjs'), '--fast'], roots.configRoot],
-      doctor: ['agy-forge', ['doctor', '--json'], roots.configRoot]
+      doctor: platform === 'win32'
+        ? ['cmd.exe', ['/d', '/s', '/c', 'agy-forge', 'doctor', '--json'], roots.configRoot]
+        : ['agy-forge', ['doctor', '--json'], roots.configRoot]
     };
     const spec = map[target];
     if (!spec) throw new Error(`Unsupported diagnostic target: ${target}`);
+    const execRunner = this.#opts._execFile ?? execFileAsync;
     try {
-      const { stdout, stderr } = await execFileAsync(spec[0], spec[1], {
+      const { stdout, stderr } = await execRunner(spec[0], spec[1], {
         cwd: spec[2],
         shell: false,
         timeout: 20000,

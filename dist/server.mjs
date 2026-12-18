@@ -37338,8 +37338,8 @@ async function loadWorkbenchHtml() {
   }
   return html;
 }
-function createStarforgeServer(starsClient = new GitHubStars()) {
-  const server = new McpServer(
+function createStarforgeServer(starsClient = new GitHubStars(), existingServer = null) {
+  const server = existingServer ?? new McpServer(
     {
       name: "antigravity-starforge-mcp",
       version: "0.4.0"
@@ -37660,7 +37660,7 @@ function createStarforgeServer(starsClient = new GitHubStars()) {
   return server;
 }
 var isEntrypoint = process.argv[1] && path2.resolve(process.argv[1]) === path2.resolve(fileURLToPath(import.meta.url));
-if (isEntrypoint) {
+if (isEntrypoint && process.env.FORGE_UNIFIED !== "1") {
   const server = createStarforgeServer();
   const transport = new StdioServerTransport();
   process.on("SIGINT", async () => {
