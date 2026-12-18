@@ -10,11 +10,13 @@ npm run build      # esbuild single-file HTML (dist/workbench.html) + dist/serve
 npm test           # 20 unit + live stdio SEP-1865 tests (STARFORGE_MOCK=1)
 ```
 
-## MCP Tools & Resources (11 Tools)
+## MCP Tools & Resources (13 Tools)
 
 - `stars_list_collections`, `stars_get_list_items`, `portfolio_audit_nonforks`
 - `list_starred_repos`, `search_stars` (BM25 ranking across up to 500 stars + 5-min LRU cache)
-- `stars_daily_delta` (snapshot diff + JSONL trend history)
+- `stars_daily_delta` (snapshot diff + JSONL trend history; matches repos by id so renames and transfers become change alerts, flags license and default-branch changes, lists biggest gains and rising repos after 3+ snapshots, and refuses to save if the star count drops by more than half)
+- `stars_digest` (read-only Markdown summary of changes since the stored snapshot, including new releases; does not save a snapshot)
+- `stars_audit_risky` (read-only risk flags: young owner, few followers, young repo, archived, no license, stale)
 - `stars_release_radar` (starred repos with releases in the last N days)
 - `stars_suggest_lists` (auto-categorization suggestions against existing Star Lists)
 - `stars_assign_list` (confirmation-gated `confirm: true` GraphQL star-list assignment)

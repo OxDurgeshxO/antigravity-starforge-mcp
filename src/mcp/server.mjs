@@ -10,7 +10,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { registerAppTool, registerAppResource, RESOURCE_MIME_TYPE } from '@modelcontextprotocol/ext-apps/server';
 import { z } from 'zod';
-import { GitHubStars, saveTriageDraft, loadTriageDraft, loadStarTrendHistory, suggestStarLists } from '../core/github-stars.mjs';
+import { GitHubStars, saveTriageDraft, loadTriageDraft, loadStarTrendHistory, suggestStarLists, buildStarDigest } from '../core/github-stars.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const BUNDLED_MODE = path.basename(__dirname) === 'dist';
@@ -44,7 +44,7 @@ export function createStarforgeServer(starsClient = new GitHubStars(), existingS
     {
       instructions: [
         'StarForge GitHub Stars & Portfolio Triage MCP server (`ui://starforge/workbench.html`).',
-        '- Read-only discovery tools: `stars_list_collections`, `stars_get_list_items`, `portfolio_audit_nonforks`, `list_starred_repos`, `search_stars`, `stars_daily_delta`, `stars_release_radar`, `stars_suggest_lists`.',
+        '- Read-only discovery tools: `stars_list_collections`, `stars_get_list_items`, `portfolio_audit_nonforks`, `list_starred_repos`, `search_stars`, `stars_daily_delta`, `stars_release_radar`, `stars_suggest_lists`, `stars_digest`, `stars_audit_risky`.',
         '- Guarded write tool (requires confirm=true): `stars_assign_list`.',
         '- Launch visual SEP-1865 workbench with `open_stars_workbench` (`{}` empty input supported, restores saved triage tags).',
         '- App-only `app_save_triage_draft` is reserved for UI iframe calls and writes strictly inside `scratch/`.',
@@ -256,7 +256,7 @@ export function createStarforgeServer(starsClient = new GitHubStars(), existingS
     'stars_daily_delta',
     {
       title: 'StarForge Daily Delta',
-      description: 'Compare live GitHub stars against stored snapshot inside plugin data dir to report new/removed stars, star-count changes, and stale (>2y) repos.',
+      description: 'Compare live GitHub stars against stored snapshot inside plugin data dir to report new/removed stars, star-count changes, biggest gains, rising repos (3+ snapshots), stale (>2y) repos, and change alerts (renamed, transferred, license or default-branch changed). Skips saving if the star count drops by more than half.',
       inputSchema: z.object({
         refresh: z.boolean().optional()
       }),
@@ -339,6 +339,51 @@ export function createStarforgeServer(starsClient = new GitHubStars(), existingS
       ]);
       const suggestions = suggestStarLists(starred.items, collections.lists);
       const data = { totalChecked: starred.items.length, suggestions };
+      return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }], structuredContent: data };
+    }
+  );
+
+  // 11. Markdown digest of changes since the stored snapshot (does not save a new snapshot)
+  server.registerTool(
+    'stars_digest',
+    {
+      title: 'StarForge Digest',
+      description: 'Markdown summary of star changes since the stored snapshot: change alerts, new and unstarred repos, newly archived, biggest gains, rising repos and new releases. Read-only: it does not save a snapshot or post anything.',
+      inputSchema: z.object({
+        refresh: z.boolean().optional()
+      }),
+      annotations: { readOnlyHint: true }
+    },
+    async ({ refresh } = {}) => {
+      const force = Boolean(refresh);
+      const result = await starsClient.getDailyDelta({ dataRoot: DATA_DIR ?? SCRATCH_DIR, refresh: force, save: false });
+      let releases = [];
+      const sinceTs = Date.parse(result.previousUpdatedAt ?? '');
+      if (!Number.isNaN(sinceTs)) {
+        const days = Math.min(365, Math.max(1, Math.ceil((Date.now() - sinceTs) / 86400000)));
+        const radar = await starsClient.getReleaseRadar({ days, refresh: force }).catch(() => ({ releases: [] }));
+        releases = (radar.releases ?? []).filter((r) => Date.parse(r.latestRelease?.publishedAt ?? '') > sinceTs);
+      }
+      const digest = buildStarDigest(result, releases);
+      const data = { ...digest, since: result.previousUpdatedAt, until: result.updatedAt };
+      return { content: [{ type: 'text', text: digest.markdown }], structuredContent: data };
+    }
+  );
+
+  // 12. Risk audit of starred repos
+  server.registerTool(
+    'stars_audit_risky',
+    {
+      title: 'StarForge Risk Audit',
+      description: 'Flag starred repositories with weak trust or upkeep signals: owner account under 12 months, owner with under 10 followers, repo under 6 months old, archived, no license, or no push for 2 years. Read-only metadata check, not a code review.',
+      inputSchema: z.object({
+        maxPages: z.number().int().min(1).max(10).optional(),
+        refresh: z.boolean().optional()
+      }),
+      annotations: { readOnlyHint: true }
+    },
+    async ({ maxPages, refresh } = {}) => {
+      const data = await starsClient.auditRiskyStars({ maxPages: maxPages ?? 3, refresh: Boolean(refresh) });
       return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }], structuredContent: data };
     }
   );
