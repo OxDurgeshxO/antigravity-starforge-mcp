@@ -86,10 +86,13 @@ describe('MCP Protocol & SEP-1865 live stdio verification', () => {
     client.notify('notifications/initialized', {});
   });
 
-  it('lists all 11 tools with expected metadata and app-only visibility', async () => {
+  it('lists all 13 tools with expected metadata and app-only visibility', async () => {
     const res = await client.request(2, 'tools/list', {});
     const tools = res.result?.tools ?? [];
-    assert.equal(tools.length, 11);
+    assert.equal(tools.length, 13);
+    for (const name of ['stars_digest', 'stars_audit_risky']) {
+      assert.equal(tools.find((t) => t.name === name)?.annotations?.readOnlyHint, true, `${name} must be read-only`);
+    }
 
     const openTool = tools.find((t) => t.name === 'open_stars_workbench');
     assert.ok(openTool, 'missing open_stars_workbench');
