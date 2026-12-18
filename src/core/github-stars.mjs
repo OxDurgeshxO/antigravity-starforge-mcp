@@ -379,7 +379,9 @@ export class GitHubStars {
         html_url: r.html_url,
         pushed_at: r.pushed_at ?? '',
         isArchived: Boolean(r.archived),
-        isStale: isStaleDate(r.pushed_at, 730)
+        isStale: isStaleDate(r.pushed_at, 730),
+        license: r.license?.spdx_id ?? null,
+        default_branch: r.default_branch ?? null
       }));
       return { items, total: items.length, hasMore: items.length === perPage };
     });
@@ -549,32 +551,106 @@ export class GitHubStars {
     return { ok: true, fullName, assignedLists: listNames, matchedListIds: listIds };
   }
 
-  async getDailyDelta({ dataRoot, refresh = false } = {}) {
+  /**
+   * Diff live stars against the stored snapshot. save=false compares without writing anything
+   * (used by stars_digest). A drop of more than half the repos is treated as a bad fetch:
+   * the snapshot and history are left untouched (ported from star-hub's refresh guard).
+   */
+  async getDailyDelta({ dataRoot, refresh = false, save = true } = {}) {
     const { items, total } = await this.listAllStarred({ refresh });
     const staleRepos = items.filter((r) => r.isStale).map((r) => r.full_name);
     let prevItems = [];
+    let previousUpdatedAt = null;
     let snapshotFile = null;
     if (dataRoot) {
       snapshotFile = resolveContainedFile(dataRoot, 'stars-snapshot.json');
       try {
-        const raw = await fsp.readFile(snapshotFile, 'utf8');
-        prevItems = JSON.parse(raw)?.items ?? [];
+        const prev = JSON.parse(await fsp.readFile(snapshotFile, 'utf8'));
+        prevItems = prev?.items ?? [];
+        previousUpdatedAt = prev?.updatedAt ?? null;
       } catch {}
     }
     const delta = computeStarSnapshotDelta(prevItems, items);
     const updatedAt = new Date().toISOString();
-    if (snapshotFile) {
+    const dropped = prevItems.length >= 10 && total < prevItems.length / 2;
+    const guard = dropped
+      ? `Snapshot not saved: star count fell from ${prevItems.length} to ${total} (more than half), which looks like a failed fetch.`
+      : null;
+    const currentEntry = { date: updatedAt, totalStars: total, staleCount: staleRepos.length, stars: starCountMap(items) };
+    const history = await loadStarTrendHistory({ dataRoot }).catch(() => ({ entries: [] }));
+    const rising = computeRisingRepos([...history.entries, currentEntry], items);
+    const saved = Boolean(snapshotFile && save && !dropped);
+    if (saved) {
       await fsp.writeFile(snapshotFile, JSON.stringify({ updatedAt, total, items }, null, 2), 'utf8');
       const histFile = resolveContainedFile(dataRoot, 'stars-history.jsonl', /^[A-Za-z0-9_.-]+\.(md|json|jsonl)$/);
-      await fsp.appendFile(histFile, JSON.stringify({ date: updatedAt, totalStars: total, staleCount: staleRepos.length }) + '\n', 'utf8');
+      await fsp.appendFile(histFile, JSON.stringify(currentEntry) + '\n', 'utf8');
     }
     return {
       totalStars: total,
       previousTotal: prevItems.length,
+      previousUpdatedAt,
       delta,
+      rising,
       staleRepos,
-      updatedAt
+      updatedAt,
+      saved,
+      guard
     };
+  }
+
+  /** Flag starred repos with weak trust or maintenance signals (read-only; ported from star-hub's audit). */
+  async auditRiskyStars({ maxPages = 3, refresh = false } = {}) {
+    return this.#withCache(`risk-audit:${maxPages}`, refresh, async () => {
+      let repos = [];
+      if (this.#mock) {
+        repos = mockRiskRepos();
+      } else {
+        let cursor = null;
+        for (let page = 0; page < maxPages; page++) {
+          const data = await this.#runGraphql(`
+            query($cursor: String) {
+              viewer {
+                starredRepositories(first: 100, after: $cursor, orderBy: { field: STARRED_AT, direction: DESC }) {
+                  pageInfo { hasNextPage endCursor }
+                  nodes {
+                    nameWithOwner url createdAt pushedAt isArchived stargazerCount
+                    licenseInfo { spdxId }
+                    owner {
+                      __typename login
+                      ... on User { createdAt followers { totalCount } }
+                      ... on Organization { createdAt }
+                    }
+                  }
+                }
+              }
+            }
+          `, cursor ? { cursor } : {});
+          const conn = data?.viewer?.starredRepositories;
+          repos.push(...(conn?.nodes ?? []).filter((n) => n?.nameWithOwner).map((n) => ({
+            full_name: n.nameWithOwner,
+            html_url: n.url,
+            stargazers_count: n.stargazerCount ?? 0,
+            repoCreatedAt: n.createdAt ?? null,
+            pushed_at: n.pushedAt ?? '',
+            isArchived: Boolean(n.isArchived),
+            license: n.licenseInfo?.spdxId ?? null,
+            ownerType: n.owner?.__typename ?? null,
+            ownerCreatedAt: n.owner?.createdAt ?? null,
+            ownerFollowers: n.owner?.__typename === 'User' ? (n.owner?.followers?.totalCount ?? 0) : null
+          })));
+          if (!conn?.pageInfo?.hasNextPage || !conn?.pageInfo?.endCursor) break;
+          cursor = conn.pageInfo.endCursor;
+        }
+      }
+      const now = Date.now();
+      const flagged = repos
+        .map((r) => ({ full_name: r.full_name, html_url: r.html_url, stargazers_count: r.stargazers_count, ...scoreStarRisk(r, now) }))
+        .filter((r) => r.score > 0)
+        .sort((a, b) => b.score - a.score || a.full_name.localeCompare(b.full_name));
+      const counts = {};
+      for (const r of flagged) for (const f of r.flags) counts[f] = (counts[f] ?? 0) + 1;
+      return { totalChecked: repos.length, flaggedCount: flagged.length, counts, flagged };
+    });
   }
 
   async getReleaseRadar({ days = 30, refresh = false } = {}) {
@@ -651,32 +727,199 @@ export async function loadStarTrendHistory({ filename = 'stars-history.jsonl', d
   }
 }
 
+/**
+ * Diff two star snapshots. Repos are matched by name, then by GitHub id, so a renamed or
+ * transferred repo is reported as a change alert instead of an unstar plus a new star.
+ * License and default-branch changes are alerts too (only when both snapshots recorded the field).
+ */
 export function computeStarSnapshotDelta(prevItems = [], nextItems = []) {
-  const prevMap = new Map(prevItems.map((r) => [r.full_name, r]));
-  const nextMap = new Map(nextItems.map((r) => [r.full_name, r]));
+  const prevByName = new Map(prevItems.map((r) => [r.full_name, r]));
+  const prevById = new Map(prevItems.filter((r) => r.id != null).map((r) => [r.id, r]));
+  const nextNames = new Set(nextItems.map((r) => r.full_name));
+  const matchedPrev = new Set();
   const added = [];
-  const removed = [];
   const starChanges = [];
+  const alerts = [];
+  const newlyArchived = [];
 
-  for (const [slug, item] of nextMap) {
-    if (!prevMap.has(slug)) {
-      added.push(slug);
-    } else {
-      const prev = prevMap.get(slug);
-      if ((prev.stargazers_count ?? 0) !== (item.stargazers_count ?? 0)) {
-        starChanges.push({
-          full_name: slug,
-          from: prev.stargazers_count ?? 0,
-          to: item.stargazers_count ?? 0
-        });
-      }
+  for (const item of nextItems) {
+    let prev = prevByName.get(item.full_name);
+    if (!prev && item.id != null) {
+      const byId = prevById.get(item.id);
+      if (byId && !nextNames.has(byId.full_name)) prev = byId;
     }
+    if (!prev) {
+      added.push(item.full_name);
+      continue;
+    }
+    matchedPrev.add(prev.full_name);
+    if (prev.full_name !== item.full_name) {
+      const ownerChanged = prev.full_name.split('/')[0].toLowerCase() !== item.full_name.split('/')[0].toLowerCase();
+      alerts.push({ kind: ownerChanged ? 'transferred' : 'renamed', old: prev.full_name, new: item.full_name });
+    }
+    if ('license' in prev && 'license' in item && (prev.license ?? null) !== (item.license ?? null)) {
+      alerts.push({ kind: 'license', old: prev.full_name, new: item.full_name, from: prev.license ?? null, to: item.license ?? null });
+    }
+    if (prev.default_branch && item.default_branch && prev.default_branch !== item.default_branch) {
+      alerts.push({ kind: 'branch', old: prev.full_name, new: item.full_name, from: prev.default_branch, to: item.default_branch });
+    }
+    if (item.isArchived && !prev.isArchived) newlyArchived.push(item.full_name);
+    const from = prev.stargazers_count ?? 0;
+    const to = item.stargazers_count ?? 0;
+    if (from !== to) starChanges.push({ full_name: item.full_name, from, to });
   }
-  for (const slug of prevMap.keys()) {
-    if (!nextMap.has(slug)) removed.push(slug);
-  }
+  const removed = prevItems.filter((r) => !matchedPrev.has(r.full_name)).map((r) => r.full_name);
+  const gains = starChanges
+    .filter((c) => c.to > c.from)
+    .map((c) => ({ full_name: c.full_name, gain: c.to - c.from, stars: c.to }))
+    .sort((a, b) => b.gain - a.gain)
+    .slice(0, 10);
   const staleCount = nextItems.filter((r) => r.isStale || isStaleDate(r.pushed_at, 730)).length;
-  return { added, removed, starChanges, staleCount };
+  return { added, removed, starChanges, gains, alerts, newlyArchived, staleCount };
+}
+
+/** Star count per repo for one history entry, keyed by GitHub id (follows renames) or name. */
+function starCountMap(items = []) {
+  const out = {};
+  for (const r of items) out[r.id != null ? String(r.id) : r.full_name] = r.stargazers_count ?? 0;
+  return out;
+}
+
+/**
+ * Repos that gained the most stars since the previous history entry, with their star series
+ * over the last `window` entries. Needs 3 or more entries with per-repo counts, else returns [].
+ */
+export function computeRisingRepos(entries = [], items = [], { limit = 10, window = 26 } = {}) {
+  const snaps = entries.filter((e) => e && e.stars && typeof e.stars === 'object').slice(-window);
+  if (snaps.length < 3) return [];
+  const before = snaps[snaps.length - 2].stars;
+  const latest = snaps[snaps.length - 1].stars;
+  return items
+    .map((r) => {
+      const key = r.id != null ? String(r.id) : r.full_name;
+      const a = before[key];
+      const b = latest[key];
+      return {
+        full_name: r.full_name,
+        gain: a == null || b == null ? 0 : b - a,
+        stars: r.stargazers_count ?? b ?? 0,
+        series: snaps.map((s) => s.stars[key] ?? null)
+      };
+    })
+    .filter((r) => r.gain > 0)
+    .sort((a, b) => b.gain - a.gain)
+    .slice(0, limit);
+}
+
+const MONTH_MS = 30.44 * DAY_MS;
+
+/** Risk flags for one starred repo. Trust: young owner, few followers, young repo. Upkeep: archived, no license, stale. */
+export function scoreStarRisk(repo, now = Date.now()) {
+  const ageMonths = (iso) => {
+    const ts = Date.parse(iso ?? '');
+    return Number.isNaN(ts) ? null : (now - ts) / MONTH_MS;
+  };
+  const flags = [];
+  const ownerAge = ageMonths(repo.ownerCreatedAt);
+  const repoAge = ageMonths(repo.repoCreatedAt);
+  if (ownerAge != null && ownerAge < 12) flags.push('young-owner');
+  if (repo.ownerType === 'User' && repo.ownerFollowers != null && repo.ownerFollowers < 10) flags.push('few-followers');
+  if (repoAge != null && repoAge < 6) flags.push('young-repo');
+  if (repo.isArchived) flags.push('archived');
+  if (!repo.license) flags.push('no-license');
+  if (isStaleDate(repo.pushed_at, 730)) flags.push('stale');
+  return {
+    flags,
+    score: flags.length,
+    ownerAgeMonths: ownerAge == null ? null : Math.round(ownerAge * 10) / 10,
+    repoAgeMonths: repoAge == null ? null : Math.round(repoAge * 10) / 10,
+    ownerFollowers: repo.ownerFollowers ?? null
+  };
+}
+
+function mockRiskRepos() {
+  const ago = (months) => new Date(Date.now() - months * MONTH_MS).toISOString();
+  return [
+    ...MOCK_REPOS.map((r) => ({
+      full_name: r.full_name,
+      html_url: r.html_url,
+      stargazers_count: r.stargazers_count,
+      repoCreatedAt: '2019-01-01T00:00:00Z',
+      pushed_at: r.pushed_at,
+      isArchived: false,
+      license: 'MIT',
+      ownerType: 'Organization',
+      ownerCreatedAt: '2015-01-01T00:00:00Z',
+      ownerFollowers: null
+    })),
+    {
+      full_name: 'fresh-dev/shiny-agent',
+      html_url: 'https://github.com/fresh-dev/shiny-agent',
+      stargazers_count: 900,
+      repoCreatedAt: ago(1),
+      pushed_at: ago(0.2),
+      isArchived: false,
+      license: null,
+      ownerType: 'User',
+      ownerCreatedAt: ago(3),
+      ownerFollowers: 2
+    }
+  ];
+}
+
+const DIGEST_MAX_ITEMS = 15;
+
+/** Repo names become links; anything else is printed with `@` removed so it can't ping anyone. */
+function digestLink(name) {
+  return REPO_SLUG_RE.test(name) ? `[${name}](https://github.com/${name})` : String(name).replace(/@/g, '');
+}
+
+function digestSection(title, items, fmt) {
+  if (!items?.length) return [];
+  const out = ['', `### ${title} (${items.length})`, ...items.slice(0, DIGEST_MAX_ITEMS).map((x) => `- ${fmt(x)}`)];
+  if (items.length > DIGEST_MAX_ITEMS) out.push(`- and ${items.length - DIGEST_MAX_ITEMS} more`);
+  return out;
+}
+
+const ALERT_TEXT = {
+  renamed: (a) => `${a.old} was renamed to ${digestLink(a.new)}`,
+  transferred: (a) => `${a.old} moved to a new owner: ${digestLink(a.new)}`,
+  license: (a) => `${digestLink(a.new)} license changed: ${a.from ?? 'none'} → ${a.to ?? 'none'}`,
+  branch: (a) => `${digestLink(a.new)} default branch changed: ${a.from} → ${a.to}`
+};
+
+/**
+ * Markdown digest of a getDailyDelta result plus releases (ported from star-hub's weekly issue).
+ * Returns { title: null, empty: true } when there is no earlier snapshot to compare with.
+ */
+export function buildStarDigest(result, releases = []) {
+  const since = result?.previousUpdatedAt ? result.previousUpdatedAt.slice(0, 10) : null;
+  const until = String(result?.updatedAt ?? new Date().toISOString()).slice(0, 10);
+  if (!since) {
+    return { title: null, empty: true, markdown: 'No earlier snapshot yet. Run `stars_daily_delta` once to save one, then ask for a digest later.\n' };
+  }
+  const d = result.delta ?? {};
+  const counts = [
+    [d.added?.length, 'new stars'],
+    [d.removed?.length, 'unstarred'],
+    [d.newlyArchived?.length, 'newly archived'],
+    [d.alerts?.length, 'change alerts']
+  ].filter(([n]) => n);
+  const summary = counts.map(([n, label]) => `${n} ${label}`).join(', ') || 'no star changes';
+  const lines = [
+    `StarForge digest for ${since} to ${until}. Read-only summary; nothing on GitHub was changed.`,
+    '',
+    `**Summary:** ${summary}, ${releases.length} new releases.`,
+    ...(result.guard ? ['', `> ${result.guard}`] : []),
+    ...digestSection('Change alerts', d.alerts, (a) => (ALERT_TEXT[a.kind] ?? ((x) => JSON.stringify(x)))(a)),
+    ...digestSection('New stars', d.added, digestLink),
+    ...digestSection('Unstarred', d.removed, (n) => String(n).replace(/@/g, '')),
+    ...digestSection('Newly archived', d.newlyArchived, digestLink),
+    ...digestSection('Biggest star gains', d.gains, (g) => `${digestLink(g.full_name)} +${g.gain}, now ${g.stars}`),
+    ...digestSection('Rising', result.rising, (r) => `${digestLink(r.full_name)} +${r.gain} since the previous snapshot`),
+    ...digestSection('New releases', releases, (r) => `${digestLink(r.full_name)} ${sanitizeText(r.latestRelease?.tagName ?? '', 60)} (${String(r.latestRelease?.publishedAt ?? '').slice(0, 10)})`)
+  ];
+  return { title: `StarForge digest ${until}`, empty: false, markdown: lines.join('\n') + '\n' };
 }
 
 /**

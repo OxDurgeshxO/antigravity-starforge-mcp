@@ -31099,6 +31099,47 @@ function date4(params) {
 }
 
 // node_modules/@modelcontextprotocol/sdk/dist/esm/types.js
+var MAX_ISSUES = 10;
+function limitIssues(schema) {
+  let count = 0;
+  let limited;
+  function build() {
+    const def = schema._zod.def;
+    const item = def.type === "array" ? def.element : def.valueType;
+    const counted = clone(item);
+    counted._zod.run = (payload, ctx) => {
+      if (count >= MAX_ISSUES)
+        return payload;
+      const result = item._zod.run(payload, ctx);
+      count += result.issues.length;
+      return result;
+    };
+    return clone(schema, { ...def, [def.type === "array" ? "element" : "valueType"]: counted });
+  }
+  schema._zod.run = (payload, ctx) => {
+    const outer = count;
+    count = 0;
+    try {
+      const result = (limited ?? (limited = build()))._zod.run(payload, ctx);
+      if (count >= MAX_ISSUES) {
+        if (result.issues.length === 0)
+          result.issues.push({ code: "custom", input: payload.value });
+        for (const issue2 of result.issues)
+          Object.assign(issue2, { continue: false });
+      }
+      return result;
+    } finally {
+      count = outer;
+    }
+  };
+  return schema;
+}
+function arrayOf(item) {
+  return limitIssues(array(item));
+}
+function recordOf(value) {
+  return limitIssues(record(string2(), value));
+}
 var LATEST_PROTOCOL_VERSION = "2025-11-25";
 var SUPPORTED_PROTOCOL_VERSIONS = [LATEST_PROTOCOL_VERSION, "2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07"];
 var RELATED_TASK_META_KEY = "io.modelcontextprotocol/related-task";
@@ -31259,7 +31300,7 @@ var IconSchema = object2({
    *
    * If not provided, the client should assume that the icon can be used at any size.
    */
-  sizes: array(string2()).optional(),
+  sizes: arrayOf(string2()).optional(),
   /**
    * Optional specifier for the theme this icon is designed for. `light` indicates
    * the icon is designed to be used with a light background, and `dark` indicates
@@ -31281,7 +31322,7 @@ var IconsSchema = object2({
    * - `image/svg+xml` - SVG images (scalable but requires security precautions)
    * - `image/webp` - WebP images (modern, efficient format)
    */
-  icons: array(IconSchema).optional()
+  icons: arrayOf(IconSchema).optional()
 });
 var BaseMetadataSchema = object2({
   /** Intended for programmatic or logical use, but used as a display name in past specs or fallback */
@@ -31323,10 +31364,14 @@ var ElicitationCapabilitySchema = preprocess((value) => {
     }
   }
   return value;
-}, intersection(object2({
-  form: FormElicitationCapabilitySchema.optional(),
-  url: AssertObjectSchema.optional()
-}), record(string2(), unknown()).optional()));
+}, intersection(
+  object2({
+    form: FormElicitationCapabilitySchema.optional(),
+    url: AssertObjectSchema.optional()
+  }),
+  // The left side already returns form.
+  record(string2(), unknown()).overwrite(({ form: _form, ...rest }) => rest).optional()
+));
 var ClientTasksCapabilitySchema = looseObject({
   /**
    * Present if the client supports listing tasks.
@@ -31379,7 +31424,7 @@ var ClientCapabilitiesSchema = object2({
   /**
    * Experimental, non-standard capabilities that the client supports.
    */
-  experimental: record(string2(), AssertObjectSchema).optional(),
+  experimental: recordOf(AssertObjectSchema).optional(),
   /**
    * Present if the client supports sampling from an LLM.
    */
@@ -31414,7 +31459,7 @@ var ClientCapabilitiesSchema = object2({
   /**
    * Extensions that the client supports. Keys are extension identifiers (vendor-prefix/extension-name).
    */
-  extensions: record(string2(), AssertObjectSchema).optional()
+  extensions: recordOf(AssertObjectSchema).optional()
 });
 var InitializeRequestParamsSchema = BaseRequestParamsSchema.extend({
   /**
@@ -31432,7 +31477,7 @@ var ServerCapabilitiesSchema = object2({
   /**
    * Experimental, non-standard capabilities that the server supports.
    */
-  experimental: record(string2(), AssertObjectSchema).optional(),
+  experimental: recordOf(AssertObjectSchema).optional(),
   /**
    * Present if the server supports sending log messages to the client.
    */
@@ -31479,7 +31524,7 @@ var ServerCapabilitiesSchema = object2({
   /**
    * Extensions that the server supports. Keys are extension identifiers (vendor-prefix/extension-name).
    */
-  extensions: record(string2(), AssertObjectSchema).optional()
+  extensions: recordOf(AssertObjectSchema).optional()
 });
 var InitializeResultSchema = ResultSchema.extend({
   /**
@@ -31595,7 +31640,7 @@ var ListTasksRequestSchema = PaginatedRequestSchema.extend({
   method: literal("tasks/list")
 });
 var ListTasksResultSchema = PaginatedResultSchema.extend({
-  tasks: array(TaskSchema)
+  tasks: arrayOf(TaskSchema)
 });
 var CancelTaskRequestSchema = RequestSchema.extend({
   method: literal("tasks/cancel"),
@@ -31644,7 +31689,7 @@ var AnnotationsSchema = object2({
   /**
    * Intended audience(s) for the resource.
    */
-  audience: array(RoleSchema).optional(),
+  audience: arrayOf(RoleSchema).optional(),
   /**
    * Importance hint for the resource, from 0 (least) to 1 (most).
    */
@@ -31718,13 +31763,13 @@ var ListResourcesRequestSchema = PaginatedRequestSchema.extend({
   method: literal("resources/list")
 });
 var ListResourcesResultSchema = PaginatedResultSchema.extend({
-  resources: array(ResourceSchema)
+  resources: arrayOf(ResourceSchema)
 });
 var ListResourceTemplatesRequestSchema = PaginatedRequestSchema.extend({
   method: literal("resources/templates/list")
 });
 var ListResourceTemplatesResultSchema = PaginatedResultSchema.extend({
-  resourceTemplates: array(ResourceTemplateSchema)
+  resourceTemplates: arrayOf(ResourceTemplateSchema)
 });
 var ResourceRequestParamsSchema = BaseRequestParamsSchema.extend({
   /**
@@ -31740,7 +31785,7 @@ var ReadResourceRequestSchema = RequestSchema.extend({
   params: ReadResourceRequestParamsSchema
 });
 var ReadResourceResultSchema = ResultSchema.extend({
-  contents: array(union([TextResourceContentsSchema, BlobResourceContentsSchema]))
+  contents: arrayOf(union([TextResourceContentsSchema, BlobResourceContentsSchema]))
 });
 var ResourceListChangedNotificationSchema = NotificationSchema.extend({
   method: literal("notifications/resources/list_changed"),
@@ -31790,7 +31835,7 @@ var PromptSchema = object2({
   /**
    * A list of arguments to use for templating the prompt.
    */
-  arguments: optional(array(PromptArgumentSchema)),
+  arguments: optional(arrayOf(PromptArgumentSchema)),
   /**
    * See [MCP specification](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/47339c03c143bb4ec01a26e721a1b8fe66634ebe/docs/specification/draft/basic/index.mdx#general-fields)
    * for notes on _meta usage.
@@ -31801,7 +31846,7 @@ var ListPromptsRequestSchema = PaginatedRequestSchema.extend({
   method: literal("prompts/list")
 });
 var ListPromptsResultSchema = PaginatedResultSchema.extend({
-  prompts: array(PromptSchema)
+  prompts: arrayOf(PromptSchema)
 });
 var GetPromptRequestParamsSchema = BaseRequestParamsSchema.extend({
   /**
@@ -31811,7 +31856,7 @@ var GetPromptRequestParamsSchema = BaseRequestParamsSchema.extend({
   /**
    * Arguments to use for templating the prompt.
    */
-  arguments: record(string2(), string2()).optional()
+  arguments: recordOf(string2()).optional()
 });
 var GetPromptRequestSchema = RequestSchema.extend({
   method: literal("prompts/get"),
@@ -31928,7 +31973,7 @@ var GetPromptResultSchema = ResultSchema.extend({
    * An optional description for the prompt.
    */
   description: string2().optional(),
-  messages: array(PromptMessageSchema)
+  messages: arrayOf(PromptMessageSchema)
 });
 var PromptListChangedNotificationSchema = NotificationSchema.extend({
   method: literal("notifications/prompts/list_changed"),
@@ -31997,8 +32042,8 @@ var ToolSchema = object2({
    */
   inputSchema: object2({
     type: literal("object"),
-    properties: record(string2(), AssertObjectSchema).optional(),
-    required: array(string2()).optional()
+    properties: recordOf(AssertObjectSchema).optional(),
+    required: arrayOf(string2()).optional()
   }).catchall(unknown()),
   /**
    * An optional JSON Schema 2020-12 object defining the structure of the tool's output
@@ -32007,8 +32052,8 @@ var ToolSchema = object2({
    */
   outputSchema: object2({
     type: literal("object"),
-    properties: record(string2(), AssertObjectSchema).optional(),
-    required: array(string2()).optional()
+    properties: recordOf(AssertObjectSchema).optional(),
+    required: arrayOf(string2()).optional()
   }).catchall(unknown()).optional(),
   /**
    * Optional additional tool information.
@@ -32028,7 +32073,7 @@ var ListToolsRequestSchema = PaginatedRequestSchema.extend({
   method: literal("tools/list")
 });
 var ListToolsResultSchema = PaginatedResultSchema.extend({
-  tools: array(ToolSchema)
+  tools: arrayOf(ToolSchema)
 });
 var CallToolResultSchema = ResultSchema.extend({
   /**
@@ -32037,7 +32082,7 @@ var CallToolResultSchema = ResultSchema.extend({
    * If the Tool does not define an outputSchema, this field MUST be present in the result.
    * For backwards compatibility, this field is always present, but it may be empty.
    */
-  content: array(ContentBlockSchema).default([]),
+  content: arrayOf(ContentBlockSchema).default([]),
   /**
    * An object containing structured tool output.
    *
@@ -32140,7 +32185,7 @@ var ModelPreferencesSchema = object2({
   /**
    * Optional hints to use for model selection.
    */
-  hints: array(ModelHintSchema).optional(),
+  hints: arrayOf(ModelHintSchema).optional(),
   /**
    * How much to prioritize cost when selecting a model.
    */
@@ -32166,7 +32211,7 @@ var ToolChoiceSchema = object2({
 var ToolResultContentSchema = object2({
   type: literal("tool_result"),
   toolUseId: string2().describe("The unique identifier for the corresponding tool call."),
-  content: array(ContentBlockSchema).default([]),
+  content: arrayOf(ContentBlockSchema).default([]),
   structuredContent: object2({}).loose().optional(),
   isError: boolean2().optional(),
   /**
@@ -32185,7 +32230,7 @@ var SamplingMessageContentBlockSchema = discriminatedUnion("type", [
 ]);
 var SamplingMessageSchema = object2({
   role: RoleSchema,
-  content: union([SamplingMessageContentBlockSchema, array(SamplingMessageContentBlockSchema)]),
+  content: union([SamplingMessageContentBlockSchema, arrayOf(SamplingMessageContentBlockSchema)]),
   /**
    * See [MCP specification](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/47339c03c143bb4ec01a26e721a1b8fe66634ebe/docs/specification/draft/basic/index.mdx#general-fields)
    * for notes on _meta usage.
@@ -32193,7 +32238,7 @@ var SamplingMessageSchema = object2({
   _meta: record(string2(), unknown()).optional()
 });
 var CreateMessageRequestParamsSchema = TaskAugmentedRequestParamsSchema.extend({
-  messages: array(SamplingMessageSchema),
+  messages: arrayOf(SamplingMessageSchema),
   /**
    * The server's preferences for which model to select. The client MAY modify or omit this request.
    */
@@ -32217,7 +32262,7 @@ var CreateMessageRequestParamsSchema = TaskAugmentedRequestParamsSchema.extend({
    * The client MAY choose to sample fewer tokens than the requested maximum.
    */
   maxTokens: number2().int(),
-  stopSequences: array(string2()).optional(),
+  stopSequences: arrayOf(string2()).optional(),
   /**
    * Optional metadata to pass through to the LLM provider. The format of this metadata is provider-specific.
    */
@@ -32226,7 +32271,7 @@ var CreateMessageRequestParamsSchema = TaskAugmentedRequestParamsSchema.extend({
    * Tools that the model may use during generation.
    * The client MUST return an error if this field is provided but ClientCapabilities.sampling.tools is not declared.
    */
-  tools: array(ToolSchema).optional(),
+  tools: arrayOf(ToolSchema).optional(),
   /**
    * Controls how the model uses tools.
    * The client MUST return an error if this field is provided but ClientCapabilities.sampling.tools is not declared.
@@ -32281,7 +32326,7 @@ var CreateMessageResultWithToolsSchema = ResultSchema.extend({
   /**
    * Response content. May be a single block or array. May include ToolUseContent if stopReason is "toolUse".
    */
-  content: union([SamplingMessageContentBlockSchema, array(SamplingMessageContentBlockSchema)])
+  content: union([SamplingMessageContentBlockSchema, arrayOf(SamplingMessageContentBlockSchema)])
 });
 var BooleanSchemaSchema = object2({
   type: literal("boolean"),
@@ -32310,14 +32355,14 @@ var UntitledSingleSelectEnumSchemaSchema = object2({
   type: literal("string"),
   title: string2().optional(),
   description: string2().optional(),
-  enum: array(string2()),
+  enum: arrayOf(string2()),
   default: string2().optional()
 });
 var TitledSingleSelectEnumSchemaSchema = object2({
   type: literal("string"),
   title: string2().optional(),
   description: string2().optional(),
-  oneOf: array(object2({
+  oneOf: arrayOf(object2({
     const: string2(),
     title: string2()
   })),
@@ -32327,8 +32372,8 @@ var LegacyTitledEnumSchemaSchema = object2({
   type: literal("string"),
   title: string2().optional(),
   description: string2().optional(),
-  enum: array(string2()),
-  enumNames: array(string2()).optional(),
+  enum: arrayOf(string2()),
+  enumNames: arrayOf(string2()).optional(),
   default: string2().optional()
 });
 var SingleSelectEnumSchemaSchema = union([UntitledSingleSelectEnumSchemaSchema, TitledSingleSelectEnumSchemaSchema]);
@@ -32340,9 +32385,9 @@ var UntitledMultiSelectEnumSchemaSchema = object2({
   maxItems: number2().optional(),
   items: object2({
     type: literal("string"),
-    enum: array(string2())
+    enum: arrayOf(string2())
   }),
-  default: array(string2()).optional()
+  default: arrayOf(string2()).optional()
 });
 var TitledMultiSelectEnumSchemaSchema = object2({
   type: literal("array"),
@@ -32351,12 +32396,12 @@ var TitledMultiSelectEnumSchemaSchema = object2({
   minItems: number2().optional(),
   maxItems: number2().optional(),
   items: object2({
-    anyOf: array(object2({
+    anyOf: arrayOf(object2({
       const: string2(),
       title: string2()
     }))
   }),
-  default: array(string2()).optional()
+  default: arrayOf(string2()).optional()
 });
 var MultiSelectEnumSchemaSchema = union([UntitledMultiSelectEnumSchemaSchema, TitledMultiSelectEnumSchemaSchema]);
 var EnumSchemaSchema = union([LegacyTitledEnumSchemaSchema, SingleSelectEnumSchemaSchema, MultiSelectEnumSchemaSchema]);
@@ -32378,8 +32423,8 @@ var ElicitRequestFormParamsSchema = TaskAugmentedRequestParamsSchema.extend({
    */
   requestedSchema: object2({
     type: literal("object"),
-    properties: record(string2(), PrimitiveSchemaDefinitionSchema),
-    required: array(string2()).optional()
+    properties: recordOf(PrimitiveSchemaDefinitionSchema),
+    required: arrayOf(string2()).optional()
   })
 });
 var ElicitRequestURLParamsSchema = TaskAugmentedRequestParamsSchema.extend({
@@ -32430,7 +32475,7 @@ var ElicitResultSchema = ResultSchema.extend({
    * Per MCP spec, content is "typically omitted" for decline/cancel actions.
    * We normalize null to undefined for leniency while maintaining type compatibility.
    */
-  content: preprocess((val) => val === null ? void 0 : val, record(string2(), union([string2(), number2(), boolean2(), array(string2())])).optional())
+  content: preprocess((val) => val === null ? void 0 : val, recordOf(union([string2(), number2(), boolean2(), arrayOf(string2())])).optional())
 });
 var ResourceTemplateReferenceSchema = object2({
   type: literal("ref/resource"),
@@ -32465,7 +32510,7 @@ var CompleteRequestParamsSchema = BaseRequestParamsSchema.extend({
     /**
      * Previously-resolved variables in a URI template or prompt.
      */
-    arguments: record(string2(), string2()).optional()
+    arguments: recordOf(string2()).optional()
   }).optional()
 });
 var CompleteRequestSchema = RequestSchema.extend({
@@ -32489,7 +32534,7 @@ var CompleteResultSchema = ResultSchema.extend({
     /**
      * An array of completion values. Must not exceed 100 items.
      */
-    values: array(string2()).max(100),
+    values: limitIssues(array(string2()).max(100)),
     /**
      * The total number of completion options available. This can exceed the number of values actually sent in the response.
      */
@@ -32520,7 +32565,7 @@ var ListRootsRequestSchema = RequestSchema.extend({
   params: BaseRequestParamsSchema.optional()
 });
 var ListRootsResultSchema = ResultSchema.extend({
-  roots: array(RootSchema)
+  roots: arrayOf(RootSchema)
 });
 var RootsListChangedNotificationSchema = NotificationSchema.extend({
   method: literal("notifications/roots/list_changed"),
@@ -37008,7 +37053,9 @@ var GitHubStars = class {
         html_url: r.html_url,
         pushed_at: r.pushed_at ?? "",
         isArchived: Boolean(r.archived),
-        isStale: isStaleDate(r.pushed_at, 730)
+        isStale: isStaleDate(r.pushed_at, 730),
+        license: r.license?.spdx_id ?? null,
+        default_branch: r.default_branch ?? null
       }));
       return { items, total: items.length, hasMore: items.length === perPage };
     });
@@ -37160,33 +37207,101 @@ var GitHubStars = class {
     this.clearCache();
     return { ok: true, fullName, assignedLists: listNames, matchedListIds: listIds };
   }
-  async getDailyDelta({ dataRoot, refresh = false } = {}) {
+  /**
+   * Diff live stars against the stored snapshot. save=false compares without writing anything
+   * (used by stars_digest). A drop of more than half the repos is treated as a bad fetch:
+   * the snapshot and history are left untouched (ported from star-hub's refresh guard).
+   */
+  async getDailyDelta({ dataRoot, refresh = false, save = true } = {}) {
     const { items, total } = await this.listAllStarred({ refresh });
     const staleRepos = items.filter((r) => r.isStale).map((r) => r.full_name);
     let prevItems = [];
+    let previousUpdatedAt = null;
     let snapshotFile = null;
     if (dataRoot) {
       snapshotFile = resolveContainedFile(dataRoot, "stars-snapshot.json");
       try {
-        const raw = await fsp.readFile(snapshotFile, "utf8");
-        prevItems = JSON.parse(raw)?.items ?? [];
+        const prev = JSON.parse(await fsp.readFile(snapshotFile, "utf8"));
+        prevItems = prev?.items ?? [];
+        previousUpdatedAt = prev?.updatedAt ?? null;
       } catch {
       }
     }
     const delta = computeStarSnapshotDelta(prevItems, items);
     const updatedAt = (/* @__PURE__ */ new Date()).toISOString();
-    if (snapshotFile) {
+    const dropped = prevItems.length >= 10 && total < prevItems.length / 2;
+    const guard = dropped ? `Snapshot not saved: star count fell from ${prevItems.length} to ${total} (more than half), which looks like a failed fetch.` : null;
+    const currentEntry = { date: updatedAt, totalStars: total, staleCount: staleRepos.length, stars: starCountMap(items) };
+    const history = await loadStarTrendHistory({ dataRoot }).catch(() => ({ entries: [] }));
+    const rising = computeRisingRepos([...history.entries, currentEntry], items);
+    const saved = Boolean(snapshotFile && save && !dropped);
+    if (saved) {
       await fsp.writeFile(snapshotFile, JSON.stringify({ updatedAt, total, items }, null, 2), "utf8");
       const histFile = resolveContainedFile(dataRoot, "stars-history.jsonl", /^[A-Za-z0-9_.-]+\.(md|json|jsonl)$/);
-      await fsp.appendFile(histFile, JSON.stringify({ date: updatedAt, totalStars: total, staleCount: staleRepos.length }) + "\n", "utf8");
+      await fsp.appendFile(histFile, JSON.stringify(currentEntry) + "\n", "utf8");
     }
     return {
       totalStars: total,
       previousTotal: prevItems.length,
+      previousUpdatedAt,
       delta,
+      rising,
       staleRepos,
-      updatedAt
+      updatedAt,
+      saved,
+      guard
     };
+  }
+  /** Flag starred repos with weak trust or maintenance signals (read-only; ported from star-hub's audit). */
+  async auditRiskyStars({ maxPages = 3, refresh = false } = {}) {
+    return this.#withCache(`risk-audit:${maxPages}`, refresh, async () => {
+      let repos = [];
+      if (this.#mock) {
+        repos = mockRiskRepos();
+      } else {
+        let cursor = null;
+        for (let page = 0; page < maxPages; page++) {
+          const data = await this.#runGraphql(`
+            query($cursor: String) {
+              viewer {
+                starredRepositories(first: 100, after: $cursor, orderBy: { field: STARRED_AT, direction: DESC }) {
+                  pageInfo { hasNextPage endCursor }
+                  nodes {
+                    nameWithOwner url createdAt pushedAt isArchived stargazerCount
+                    licenseInfo { spdxId }
+                    owner {
+                      __typename login
+                      ... on User { createdAt followers { totalCount } }
+                      ... on Organization { createdAt }
+                    }
+                  }
+                }
+              }
+            }
+          `, cursor ? { cursor } : {});
+          const conn = data?.viewer?.starredRepositories;
+          repos.push(...(conn?.nodes ?? []).filter((n) => n?.nameWithOwner).map((n) => ({
+            full_name: n.nameWithOwner,
+            html_url: n.url,
+            stargazers_count: n.stargazerCount ?? 0,
+            repoCreatedAt: n.createdAt ?? null,
+            pushed_at: n.pushedAt ?? "",
+            isArchived: Boolean(n.isArchived),
+            license: n.licenseInfo?.spdxId ?? null,
+            ownerType: n.owner?.__typename ?? null,
+            ownerCreatedAt: n.owner?.createdAt ?? null,
+            ownerFollowers: n.owner?.__typename === "User" ? n.owner?.followers?.totalCount ?? 0 : null
+          })));
+          if (!conn?.pageInfo?.hasNextPage || !conn?.pageInfo?.endCursor) break;
+          cursor = conn.pageInfo.endCursor;
+        }
+      }
+      const now = Date.now();
+      const flagged = repos.map((r) => ({ full_name: r.full_name, html_url: r.html_url, stargazers_count: r.stargazers_count, ...scoreStarRisk(r, now) })).filter((r) => r.score > 0).sort((a, b) => b.score - a.score || a.full_name.localeCompare(b.full_name));
+      const counts = {};
+      for (const r of flagged) for (const f of r.flags) counts[f] = (counts[f] ?? 0) + 1;
+      return { totalChecked: repos.length, flaggedCount: flagged.length, counts, flagged };
+    });
   }
   async getReleaseRadar({ days = 30, refresh = false } = {}) {
     return this.#withCache(`release-radar:${days}`, refresh, async () => {
@@ -37251,30 +37366,163 @@ async function loadStarTrendHistory({ filename = "stars-history.jsonl", dataRoot
   }
 }
 function computeStarSnapshotDelta(prevItems = [], nextItems = []) {
-  const prevMap = new Map(prevItems.map((r) => [r.full_name, r]));
-  const nextMap = new Map(nextItems.map((r) => [r.full_name, r]));
+  const prevByName = new Map(prevItems.map((r) => [r.full_name, r]));
+  const prevById = new Map(prevItems.filter((r) => r.id != null).map((r) => [r.id, r]));
+  const nextNames = new Set(nextItems.map((r) => r.full_name));
+  const matchedPrev = /* @__PURE__ */ new Set();
   const added = [];
-  const removed = [];
   const starChanges = [];
-  for (const [slug, item] of nextMap) {
-    if (!prevMap.has(slug)) {
-      added.push(slug);
-    } else {
-      const prev = prevMap.get(slug);
-      if ((prev.stargazers_count ?? 0) !== (item.stargazers_count ?? 0)) {
-        starChanges.push({
-          full_name: slug,
-          from: prev.stargazers_count ?? 0,
-          to: item.stargazers_count ?? 0
-        });
-      }
+  const alerts = [];
+  const newlyArchived = [];
+  for (const item of nextItems) {
+    let prev = prevByName.get(item.full_name);
+    if (!prev && item.id != null) {
+      const byId = prevById.get(item.id);
+      if (byId && !nextNames.has(byId.full_name)) prev = byId;
     }
+    if (!prev) {
+      added.push(item.full_name);
+      continue;
+    }
+    matchedPrev.add(prev.full_name);
+    if (prev.full_name !== item.full_name) {
+      const ownerChanged = prev.full_name.split("/")[0].toLowerCase() !== item.full_name.split("/")[0].toLowerCase();
+      alerts.push({ kind: ownerChanged ? "transferred" : "renamed", old: prev.full_name, new: item.full_name });
+    }
+    if ("license" in prev && "license" in item && (prev.license ?? null) !== (item.license ?? null)) {
+      alerts.push({ kind: "license", old: prev.full_name, new: item.full_name, from: prev.license ?? null, to: item.license ?? null });
+    }
+    if (prev.default_branch && item.default_branch && prev.default_branch !== item.default_branch) {
+      alerts.push({ kind: "branch", old: prev.full_name, new: item.full_name, from: prev.default_branch, to: item.default_branch });
+    }
+    if (item.isArchived && !prev.isArchived) newlyArchived.push(item.full_name);
+    const from = prev.stargazers_count ?? 0;
+    const to = item.stargazers_count ?? 0;
+    if (from !== to) starChanges.push({ full_name: item.full_name, from, to });
   }
-  for (const slug of prevMap.keys()) {
-    if (!nextMap.has(slug)) removed.push(slug);
-  }
+  const removed = prevItems.filter((r) => !matchedPrev.has(r.full_name)).map((r) => r.full_name);
+  const gains = starChanges.filter((c) => c.to > c.from).map((c) => ({ full_name: c.full_name, gain: c.to - c.from, stars: c.to })).sort((a, b) => b.gain - a.gain).slice(0, 10);
   const staleCount = nextItems.filter((r) => r.isStale || isStaleDate(r.pushed_at, 730)).length;
-  return { added, removed, starChanges, staleCount };
+  return { added, removed, starChanges, gains, alerts, newlyArchived, staleCount };
+}
+function starCountMap(items = []) {
+  const out = {};
+  for (const r of items) out[r.id != null ? String(r.id) : r.full_name] = r.stargazers_count ?? 0;
+  return out;
+}
+function computeRisingRepos(entries = [], items = [], { limit = 10, window = 26 } = {}) {
+  const snaps = entries.filter((e) => e && e.stars && typeof e.stars === "object").slice(-window);
+  if (snaps.length < 3) return [];
+  const before = snaps[snaps.length - 2].stars;
+  const latest = snaps[snaps.length - 1].stars;
+  return items.map((r) => {
+    const key = r.id != null ? String(r.id) : r.full_name;
+    const a = before[key];
+    const b = latest[key];
+    return {
+      full_name: r.full_name,
+      gain: a == null || b == null ? 0 : b - a,
+      stars: r.stargazers_count ?? b ?? 0,
+      series: snaps.map((s) => s.stars[key] ?? null)
+    };
+  }).filter((r) => r.gain > 0).sort((a, b) => b.gain - a.gain).slice(0, limit);
+}
+var MONTH_MS = 30.44 * DAY_MS;
+function scoreStarRisk(repo, now = Date.now()) {
+  const ageMonths = (iso) => {
+    const ts = Date.parse(iso ?? "");
+    return Number.isNaN(ts) ? null : (now - ts) / MONTH_MS;
+  };
+  const flags = [];
+  const ownerAge = ageMonths(repo.ownerCreatedAt);
+  const repoAge = ageMonths(repo.repoCreatedAt);
+  if (ownerAge != null && ownerAge < 12) flags.push("young-owner");
+  if (repo.ownerType === "User" && repo.ownerFollowers != null && repo.ownerFollowers < 10) flags.push("few-followers");
+  if (repoAge != null && repoAge < 6) flags.push("young-repo");
+  if (repo.isArchived) flags.push("archived");
+  if (!repo.license) flags.push("no-license");
+  if (isStaleDate(repo.pushed_at, 730)) flags.push("stale");
+  return {
+    flags,
+    score: flags.length,
+    ownerAgeMonths: ownerAge == null ? null : Math.round(ownerAge * 10) / 10,
+    repoAgeMonths: repoAge == null ? null : Math.round(repoAge * 10) / 10,
+    ownerFollowers: repo.ownerFollowers ?? null
+  };
+}
+function mockRiskRepos() {
+  const ago = (months) => new Date(Date.now() - months * MONTH_MS).toISOString();
+  return [
+    ...MOCK_REPOS.map((r) => ({
+      full_name: r.full_name,
+      html_url: r.html_url,
+      stargazers_count: r.stargazers_count,
+      repoCreatedAt: "2019-01-01T00:00:00Z",
+      pushed_at: r.pushed_at,
+      isArchived: false,
+      license: "MIT",
+      ownerType: "Organization",
+      ownerCreatedAt: "2015-01-01T00:00:00Z",
+      ownerFollowers: null
+    })),
+    {
+      full_name: "fresh-dev/shiny-agent",
+      html_url: "https://github.com/fresh-dev/shiny-agent",
+      stargazers_count: 900,
+      repoCreatedAt: ago(1),
+      pushed_at: ago(0.2),
+      isArchived: false,
+      license: null,
+      ownerType: "User",
+      ownerCreatedAt: ago(3),
+      ownerFollowers: 2
+    }
+  ];
+}
+var DIGEST_MAX_ITEMS = 15;
+function digestLink(name) {
+  return REPO_SLUG_RE.test(name) ? `[${name}](https://github.com/${name})` : String(name).replace(/@/g, "");
+}
+function digestSection(title, items, fmt) {
+  if (!items?.length) return [];
+  const out = ["", `### ${title} (${items.length})`, ...items.slice(0, DIGEST_MAX_ITEMS).map((x) => `- ${fmt(x)}`)];
+  if (items.length > DIGEST_MAX_ITEMS) out.push(`- and ${items.length - DIGEST_MAX_ITEMS} more`);
+  return out;
+}
+var ALERT_TEXT = {
+  renamed: (a) => `${a.old} was renamed to ${digestLink(a.new)}`,
+  transferred: (a) => `${a.old} moved to a new owner: ${digestLink(a.new)}`,
+  license: (a) => `${digestLink(a.new)} license changed: ${a.from ?? "none"} \u2192 ${a.to ?? "none"}`,
+  branch: (a) => `${digestLink(a.new)} default branch changed: ${a.from} \u2192 ${a.to}`
+};
+function buildStarDigest(result, releases = []) {
+  const since = result?.previousUpdatedAt ? result.previousUpdatedAt.slice(0, 10) : null;
+  const until = String(result?.updatedAt ?? (/* @__PURE__ */ new Date()).toISOString()).slice(0, 10);
+  if (!since) {
+    return { title: null, empty: true, markdown: "No earlier snapshot yet. Run `stars_daily_delta` once to save one, then ask for a digest later.\n" };
+  }
+  const d = result.delta ?? {};
+  const counts = [
+    [d.added?.length, "new stars"],
+    [d.removed?.length, "unstarred"],
+    [d.newlyArchived?.length, "newly archived"],
+    [d.alerts?.length, "change alerts"]
+  ].filter(([n]) => n);
+  const summary = counts.map(([n, label]) => `${n} ${label}`).join(", ") || "no star changes";
+  const lines = [
+    `StarForge digest for ${since} to ${until}. Read-only summary; nothing on GitHub was changed.`,
+    "",
+    `**Summary:** ${summary}, ${releases.length} new releases.`,
+    ...result.guard ? ["", `> ${result.guard}`] : [],
+    ...digestSection("Change alerts", d.alerts, (a) => (ALERT_TEXT[a.kind] ?? ((x) => JSON.stringify(x)))(a)),
+    ...digestSection("New stars", d.added, digestLink),
+    ...digestSection("Unstarred", d.removed, (n) => String(n).replace(/@/g, "")),
+    ...digestSection("Newly archived", d.newlyArchived, digestLink),
+    ...digestSection("Biggest star gains", d.gains, (g) => `${digestLink(g.full_name)} +${g.gain}, now ${g.stars}`),
+    ...digestSection("Rising", result.rising, (r) => `${digestLink(r.full_name)} +${r.gain} since the previous snapshot`),
+    ...digestSection("New releases", releases, (r) => `${digestLink(r.full_name)} ${sanitizeText(r.latestRelease?.tagName ?? "", 60)} (${String(r.latestRelease?.publishedAt ?? "").slice(0, 10)})`)
+  ];
+  return { title: `StarForge digest ${until}`, empty: false, markdown: lines.join("\n") + "\n" };
 }
 async function saveTriageDraft({ decisions = [], filename = "triage-draft.md", scratchRoot }) {
   if (!Array.isArray(decisions)) throw new Error("decisions must be an array");
@@ -37338,8 +37586,8 @@ async function loadWorkbenchHtml() {
   }
   return html;
 }
-function createStarforgeServer(starsClient = new GitHubStars()) {
-  const server = new McpServer(
+function createStarforgeServer(starsClient = new GitHubStars(), existingServer = null) {
+  const server = existingServer ?? new McpServer(
     {
       name: "antigravity-starforge-mcp",
       version: "0.4.0"
@@ -37347,7 +37595,7 @@ function createStarforgeServer(starsClient = new GitHubStars()) {
     {
       instructions: [
         "StarForge GitHub Stars & Portfolio Triage MCP server (`ui://starforge/workbench.html`).",
-        "- Read-only discovery tools: `stars_list_collections`, `stars_get_list_items`, `portfolio_audit_nonforks`, `list_starred_repos`, `search_stars`, `stars_daily_delta`, `stars_release_radar`, `stars_suggest_lists`.",
+        "- Read-only discovery tools: `stars_list_collections`, `stars_get_list_items`, `portfolio_audit_nonforks`, `list_starred_repos`, `search_stars`, `stars_daily_delta`, `stars_release_radar`, `stars_suggest_lists`, `stars_digest`, `stars_audit_risky`.",
         "- Guarded write tool (requires confirm=true): `stars_assign_list`.",
         "- Launch visual SEP-1865 workbench with `open_stars_workbench` (`{}` empty input supported, restores saved triage tags).",
         "- App-only `app_save_triage_draft` is reserved for UI iframe calls and writes strictly inside `scratch/`.",
@@ -37541,7 +37789,7 @@ function createStarforgeServer(starsClient = new GitHubStars()) {
     "stars_daily_delta",
     {
       title: "StarForge Daily Delta",
-      description: "Compare live GitHub stars against stored snapshot inside plugin data dir to report new/removed stars, star-count changes, and stale (>2y) repos.",
+      description: "Compare live GitHub stars against stored snapshot inside plugin data dir to report new/removed stars, star-count changes, biggest gains, rising repos (3+ snapshots), stale (>2y) repos, and change alerts (renamed, transferred, license or default-branch changed). Skips saving if the star count drops by more than half.",
       inputSchema: external_exports.object({
         refresh: external_exports.boolean().optional()
       }),
@@ -37621,6 +37869,47 @@ function createStarforgeServer(starsClient = new GitHubStars()) {
       return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }], structuredContent: data };
     }
   );
+  server.registerTool(
+    "stars_digest",
+    {
+      title: "StarForge Digest",
+      description: "Markdown summary of star changes since the stored snapshot: change alerts, new and unstarred repos, newly archived, biggest gains, rising repos and new releases. Read-only: it does not save a snapshot or post anything.",
+      inputSchema: external_exports.object({
+        refresh: external_exports.boolean().optional()
+      }),
+      annotations: { readOnlyHint: true }
+    },
+    async ({ refresh } = {}) => {
+      const force = Boolean(refresh);
+      const result = await starsClient.getDailyDelta({ dataRoot: DATA_DIR ?? SCRATCH_DIR, refresh: force, save: false });
+      let releases = [];
+      const sinceTs = Date.parse(result.previousUpdatedAt ?? "");
+      if (!Number.isNaN(sinceTs)) {
+        const days = Math.min(365, Math.max(1, Math.ceil((Date.now() - sinceTs) / 864e5)));
+        const radar = await starsClient.getReleaseRadar({ days, refresh: force }).catch(() => ({ releases: [] }));
+        releases = (radar.releases ?? []).filter((r) => Date.parse(r.latestRelease?.publishedAt ?? "") > sinceTs);
+      }
+      const digest = buildStarDigest(result, releases);
+      const data = { ...digest, since: result.previousUpdatedAt, until: result.updatedAt };
+      return { content: [{ type: "text", text: digest.markdown }], structuredContent: data };
+    }
+  );
+  server.registerTool(
+    "stars_audit_risky",
+    {
+      title: "StarForge Risk Audit",
+      description: "Flag starred repositories with weak trust or upkeep signals: owner account under 12 months, owner with under 10 followers, repo under 6 months old, archived, no license, or no push for 2 years. Read-only metadata check, not a code review.",
+      inputSchema: external_exports.object({
+        maxPages: external_exports.number().int().min(1).max(10).optional(),
+        refresh: external_exports.boolean().optional()
+      }),
+      annotations: { readOnlyHint: true }
+    },
+    async ({ maxPages, refresh } = {}) => {
+      const data = await starsClient.auditRiskyStars({ maxPages: maxPages ?? 3, refresh: Boolean(refresh) });
+      return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }], structuredContent: data };
+    }
+  );
   j(
     server,
     "app_save_triage_draft",
@@ -37660,7 +37949,7 @@ function createStarforgeServer(starsClient = new GitHubStars()) {
   return server;
 }
 var isEntrypoint = process.argv[1] && path2.resolve(process.argv[1]) === path2.resolve(fileURLToPath(import.meta.url));
-if (isEntrypoint) {
+if (isEntrypoint && process.env.FORGE_UNIFIED !== "1") {
   const server = createStarforgeServer();
   const transport = new StdioServerTransport();
   process.on("SIGINT", async () => {

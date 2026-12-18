@@ -125,4 +125,20 @@ describe('Stage A — Dependency Graph, Token Budget Simulator & Fix Plans', () 
     assert.ok(!health.gaps.some((g) => g.code === 'MCP_OVERLAP'), 'Disabled MCP must not trigger overlap gap');
     await fs.rm(tmp, { recursive: true, force: true });
   });
+
+  it('invokes agy-forge doctor via cmd.exe on Windows so .cmd npm shims resolve with shell:false', async () => {
+    let captured = null;
+    const engine = new StackForgeEngine({
+      configRoot: process.cwd(),
+      _platform: 'win32',
+      _execFile: async (cmd, args) => {
+        captured = { cmd, args };
+        return { stdout: JSON.stringify({ ok: true }), stderr: '' };
+      }
+    });
+    const res = await engine.runDiagnostic('doctor');
+    assert.equal(res.ok, true);
+    assert.equal(captured?.cmd, 'cmd.exe');
+    assert.deepEqual(captured?.args, ['/d', '/s', '/c', 'agy-forge', 'doctor', '--json']);
+  });
 });

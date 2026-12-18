@@ -446,14 +446,17 @@ const VIEWER_REPOS_QUERY = `
 
 export class GitHubRepos {
   #token;
+  #tokenFromEnv;
   #mock;
   #cache = new LRUCache();
   #inflight = new Map();
   #ghRunner;
 
-  constructor({ token, _mock = false, _ghRunner } = {}) {
+  constructor({ token, _mock = false, _ghRunner, _useEnvToken = false } = {}) {
     this.#mock = Boolean(_mock || process.env.REPOFORGE_MOCK === '1');
-    this.#token = token ?? (_ghRunner ? '' : (process.env.GITHUB_TOKEN || process.env.GITHUB_PERSONAL_ACCESS_TOKEN || ''));
+    const envToken = process.env.GITHUB_TOKEN || process.env.GITHUB_PERSONAL_ACCESS_TOKEN || '';
+    this.#token = token ?? ((!_ghRunner || _useEnvToken) ? envToken : '');
+    this.#tokenFromEnv = token === undefined && Boolean(this.#token);
     this.#ghRunner = _ghRunner ?? ((args, { input } = {}) => new Promise((resolve, reject) => {
       const child = execFileCb('gh', args, { shell: false, timeout: 25000 }, (err, stdout, stderr) => {
         if (err) reject(err);
@@ -499,61 +502,90 @@ export class GitHubRepos {
     return promise;
   }
 
-  async #runGraphql(query, variables = {}) {
-    if (this.#token) {
-      const res = await fetch('https://api.github.com/graphql', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${this.#token}`,
-          'Content-Type': 'application/json',
-          'User-Agent': 'antigravity-repoforge-mcp'
-        },
-        body: JSON.stringify({ query, variables })
-      });
-      if (!res.ok) throw new Error(`GitHub GraphQL ${res.status}`);
-      const json = await res.json();
-      if (json.errors?.length) throw new Error(json.errors[0].message);
-      return json.data;
+  async #runWithGhFallback(fetchFn, ghFn) {
+    if (!this.#token) return ghFn();
+    try {
+      return await fetchFn(this.#token);
+    } catch (err) {
+      if (err?.status === 401 && this.#tokenFromEnv) {
+        this.#token = '';
+        this.#tokenFromEnv = false;
+        return ghFn();
+      }
+      throw err;
     }
+  }
 
-    const args = ['api', 'graphql', '-f', `query=${query}`];
-    for (const [k, v] of Object.entries(variables)) {
-      if (v === null || v === undefined) continue;
-      if (typeof v === 'number') args.push('-F', `${k}=${v}`);
-      else args.push('-f', `${k}=${String(v)}`);
-    }
-    const { stdout } = await this.#ghRunner(args);
-    const json = JSON.parse(stdout);
-    if (json.errors?.length) throw new Error(json.errors[0].message);
-    return json.data;
+  async #runGraphql(query, variables = {}) {
+    return this.#runWithGhFallback(
+      async (token) => {
+        const res = await fetch('https://api.github.com/graphql', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+            'User-Agent': 'antigravity-repoforge-mcp'
+          },
+          body: JSON.stringify({ query, variables })
+        });
+        if (!res.ok) {
+          const err = new Error(`GitHub GraphQL ${res.status}`);
+          err.status = res.status;
+          throw err;
+        }
+        const json = await res.json();
+        if (json.errors?.length) throw new Error(json.errors[0].message);
+        return json.data;
+      },
+      async () => {
+        const args = ['api', 'graphql', '-f', `query=${query}`];
+        for (const [k, v] of Object.entries(variables)) {
+          if (v === null || v === undefined) continue;
+          if (typeof v === 'number') args.push('-F', `${k}=${v}`);
+          else args.push('-f', `${k}=${String(v)}`);
+        }
+        const { stdout } = await this.#ghRunner(args);
+        const json = JSON.parse(stdout);
+        if (json.errors?.length) throw new Error(json.errors[0].message);
+        return json.data;
+      }
+    );
   }
 
   async #runRest(apiPath, { method = 'GET', body } = {}) {
-    if (this.#token) {
-      const res = await fetch(`https://api.github.com${apiPath}`, {
-        method,
-        headers: {
-          Authorization: `Bearer ${this.#token}`,
-          Accept: 'application/vnd.github+json',
-          'X-GitHub-Api-Version': '2022-11-28',
-          'User-Agent': 'antigravity-repoforge-mcp',
-          ...(body !== undefined ? { 'Content-Type': 'application/json' } : {})
-        },
-        ...(body !== undefined ? { body: JSON.stringify(body) } : {})
-      });
-      if (!res.ok) throw new Error(`GitHub API ${res.status}`);
-      const text = await res.text();
-      return text.trim() ? JSON.parse(text) : {};
-    }
-    const args = ['api', apiPath];
-    if (method !== 'GET') args.push('-X', method);
-    if (body !== undefined) {
-      args.push('--input', '-');
-      const { stdout } = await this.#ghRunner(args, { input: JSON.stringify(body) });
-      return stdout.trim() ? JSON.parse(stdout) : {};
-    }
-    const { stdout } = await this.#ghRunner(args);
-    return stdout.trim() ? JSON.parse(stdout) : {};
+    return this.#runWithGhFallback(
+      async (token) => {
+        const res = await fetch(`https://api.github.com${apiPath}`, {
+          method,
+          headers: {
+            Authorization: `Bearer ${token}`,
+            Accept: 'application/vnd.github+json',
+            'X-GitHub-Api-Version': '2022-11-28',
+            'User-Agent': 'antigravity-repoforge-mcp',
+            ...(body !== undefined ? { 'Content-Type': 'application/json' } : {})
+          },
+          ...(body !== undefined ? { body: JSON.stringify(body) } : {})
+        });
+        if (!res.ok) {
+          const err = new Error(`GitHub API ${res.status}`);
+          err.status = res.status;
+          throw err;
+        }
+        const text = await res.text();
+        return text.trim() ? JSON.parse(text) : {};
+      },
+      async () => {
+        const args = ['api', apiPath];
+        if (method !== 'GET') args.push('-X', method);
+        if (body !== undefined) {
+          args.push('--input', '-');
+          const { stdout } = await this.#ghRunner(args, { input: JSON.stringify(body) });
+          return stdout.trim() ? JSON.parse(stdout) : {};
+        }
+        const { stdout } = await this.#ghRunner(args);
+        return stdout.trim() ? JSON.parse(stdout) : {};
+      }
+    );
   }
 
   async #fetchAllOwned({ refresh = false } = {}) {

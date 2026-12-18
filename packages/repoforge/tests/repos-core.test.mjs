@@ -457,4 +457,49 @@ describe('Regression fixes — inflight dedup, token fallback & topic replacemen
     assert.ok(calls[0].args.includes('PUT'));
     assert.deepEqual(JSON.parse(calls[0].input), { names: [] });
   });
+
+  it('falls back to gh CLI when env GITHUB_PERSONAL_ACCESS_TOKEN returns HTTP 401', async () => {
+    const prevGhToken = process.env.GITHUB_TOKEN;
+    const prevPat = process.env.GITHUB_PERSONAL_ACCESS_TOKEN;
+    const prevFetch = globalThis.fetch;
+    let fetchCalls = 0;
+    let ghCalls = 0;
+    try {
+      delete process.env.GITHUB_TOKEN;
+      process.env.GITHUB_PERSONAL_ACCESS_TOKEN = 'pat_expired_test';
+      globalThis.fetch = async () => {
+        fetchCalls++;
+        return new Response(JSON.stringify({ message: 'Bad credentials' }), { status: 401 });
+      };
+
+      const gr = new GitHubRepos({
+        _useEnvToken: true,
+        _ghRunner: async () => {
+          ghCalls++;
+          return {
+            stdout: JSON.stringify({
+              data: {
+                viewer: {
+                  login: 'OxDurgeshxO',
+                  repositories: { totalCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] }
+                }
+              }
+            })
+          };
+        }
+      });
+
+      const res = await gr.listAll({ refresh: true });
+      assert.equal(res.totalCount, 0);
+      assert.equal(fetchCalls, 1);
+      assert.equal(ghCalls, 1);
+      assert.equal(gr.hasToken(), false);
+    } finally {
+      globalThis.fetch = prevFetch;
+      if (prevGhToken === undefined) delete process.env.GITHUB_TOKEN;
+      else process.env.GITHUB_TOKEN = prevGhToken;
+      if (prevPat === undefined) delete process.env.GITHUB_PERSONAL_ACCESS_TOKEN;
+      else process.env.GITHUB_PERSONAL_ACCESS_TOKEN = prevPat;
+    }
+  });
 });
