@@ -56,8 +56,18 @@ let selectedIndex = -1;
 let renderedRepos: StarRepo[] = [];
 let activeNoteRepo: string | null = null;
 let activeAssignRepo: string | null = null;
+let activeAssignList: string | null = null;
 const checkedRepos = new Set<string>();
 const decisions = new Map<string, Decision>();
+
+/** Tool failures arrive as a normal result with isError set; turn them into exceptions so callers cannot report success. */
+async function callTool(request: { name: string; arguments: Record<string, unknown> }): Promise<any> {
+  const res: any = await app.callServerTool(request);
+  if (res?.isError) {
+    throw new Error(res.content?.find((c: any) => c.type === 'text')?.text || `${request.name} failed`);
+  }
+  return res;
+}
 
 const els = {
   count: () => document.getElementById('count')!,
@@ -120,7 +130,7 @@ async function persistDraft() {
   const payload = [...decisions.values()];
   try {
     setStatus('Saving triage draft to scratch/…');
-    const res = await app.callServerTool({
+    const res = await callTool({
       name: 'app_save_triage_draft',
       arguments: { decisions: payload, filename: 'triage-draft.md' }
     });
@@ -280,6 +290,7 @@ function render() {
       sugBtn.addEventListener('click', (ev) => {
         ev.stopPropagation();
         activeAssignRepo = repo.full_name;
+        activeAssignList = repo.suggestedLists?.[0] ?? null;
         activeNoteRepo = null;
         render();
       });
@@ -360,6 +371,7 @@ function render() {
       listBtn.addEventListener('click', (ev) => {
         ev.stopPropagation();
         activeAssignRepo = activeAssignRepo === repo.full_name ? null : repo.full_name;
+        activeAssignList = null;
         activeNoteRepo = null;
         render();
       });
@@ -430,22 +442,29 @@ function render() {
         opt.textContent = `${l.name} (${l.itemCount})`;
         sel.appendChild(opt);
       }
+      if (activeAssignList) sel.value = activeAssignList;
       sel.addEventListener('click', (ev) => ev.stopPropagation());
       const confirmBtn = document.createElement('button');
       confirmBtn.type = 'button';
       confirmBtn.className = 'btn keep active';
       confirmBtn.textContent = 'Confirm Assign';
+      confirmBtn.disabled = !sel.value;
+      sel.addEventListener('change', () => {
+        activeAssignList = sel.value;
+        confirmBtn.disabled = !sel.value;
+      });
       confirmBtn.addEventListener('click', async (ev) => {
         ev.stopPropagation();
         confirmBtn.disabled = true;
         try {
           setStatus(`Assigning ${repo.full_name} -> ${sel.value}…`);
-          await app.callServerTool({
+          const res = await callTool({
             name: 'stars_assign_list',
             arguments: { fullName: repo.full_name, listNames: [sel.value], confirm: true }
           });
           activeAssignRepo = null;
-          setStatus(`Assigned ${repo.full_name} to "${sel.value}".`);
+          const now: string[] = res?.structuredContent?.listsAfter ?? [sel.value];
+          setStatus(`Assigned ${repo.full_name} to "${sel.value}". Now in: ${now.join(', ')}.`);
           render();
         } catch (err: any) {
           setStatus(`Assign error: ${err?.message ?? String(err)}`);
@@ -525,11 +544,11 @@ async function syncActiveView({ refresh = false } = {}) {
     setStatus(refresh ? 'Refreshing live GitHub stars…' : `Fetching list "${listName || 'all'}"…`);
     const requests: Promise<any>[] = [
       listName
-        ? app.callServerTool({ name: 'stars_get_list_items', arguments: { listName, first: 100, refresh } })
-        : app.callServerTool({ name: 'search_stars', arguments: { refresh } })
+        ? callTool({ name: 'stars_get_list_items', arguments: { listName, first: 100, refresh } })
+        : callTool({ name: 'search_stars', arguments: { refresh } })
     ];
     if (refresh) {
-      requests.push(app.callServerTool({ name: 'stars_list_collections', arguments: { refresh: true } }));
+      requests.push(callTool({ name: 'stars_list_collections', arguments: { refresh: true } }));
     }
     const [itemsRes, collectionsRes] = await Promise.all(requests);
     if (collectionsRes?.structuredContent) {

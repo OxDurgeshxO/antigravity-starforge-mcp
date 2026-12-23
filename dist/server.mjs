@@ -31099,47 +31099,6 @@ function date4(params) {
 }
 
 // node_modules/@modelcontextprotocol/sdk/dist/esm/types.js
-var MAX_ISSUES = 10;
-function limitIssues(schema) {
-  let count = 0;
-  let limited;
-  function build() {
-    const def = schema._zod.def;
-    const item = def.type === "array" ? def.element : def.valueType;
-    const counted = clone(item);
-    counted._zod.run = (payload, ctx) => {
-      if (count >= MAX_ISSUES)
-        return payload;
-      const result = item._zod.run(payload, ctx);
-      count += result.issues.length;
-      return result;
-    };
-    return clone(schema, { ...def, [def.type === "array" ? "element" : "valueType"]: counted });
-  }
-  schema._zod.run = (payload, ctx) => {
-    const outer = count;
-    count = 0;
-    try {
-      const result = (limited ?? (limited = build()))._zod.run(payload, ctx);
-      if (count >= MAX_ISSUES) {
-        if (result.issues.length === 0)
-          result.issues.push({ code: "custom", input: payload.value });
-        for (const issue2 of result.issues)
-          Object.assign(issue2, { continue: false });
-      }
-      return result;
-    } finally {
-      count = outer;
-    }
-  };
-  return schema;
-}
-function arrayOf(item) {
-  return limitIssues(array(item));
-}
-function recordOf(value) {
-  return limitIssues(record(string2(), value));
-}
 var LATEST_PROTOCOL_VERSION = "2025-11-25";
 var SUPPORTED_PROTOCOL_VERSIONS = [LATEST_PROTOCOL_VERSION, "2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07"];
 var RELATED_TASK_META_KEY = "io.modelcontextprotocol/related-task";
@@ -31300,7 +31259,7 @@ var IconSchema = object2({
    *
    * If not provided, the client should assume that the icon can be used at any size.
    */
-  sizes: arrayOf(string2()).optional(),
+  sizes: array(string2()).optional(),
   /**
    * Optional specifier for the theme this icon is designed for. `light` indicates
    * the icon is designed to be used with a light background, and `dark` indicates
@@ -31322,7 +31281,7 @@ var IconsSchema = object2({
    * - `image/svg+xml` - SVG images (scalable but requires security precautions)
    * - `image/webp` - WebP images (modern, efficient format)
    */
-  icons: arrayOf(IconSchema).optional()
+  icons: array(IconSchema).optional()
 });
 var BaseMetadataSchema = object2({
   /** Intended for programmatic or logical use, but used as a display name in past specs or fallback */
@@ -31364,14 +31323,10 @@ var ElicitationCapabilitySchema = preprocess((value) => {
     }
   }
   return value;
-}, intersection(
-  object2({
-    form: FormElicitationCapabilitySchema.optional(),
-    url: AssertObjectSchema.optional()
-  }),
-  // The left side already returns form.
-  record(string2(), unknown()).overwrite(({ form: _form, ...rest }) => rest).optional()
-));
+}, intersection(object2({
+  form: FormElicitationCapabilitySchema.optional(),
+  url: AssertObjectSchema.optional()
+}), record(string2(), unknown()).optional()));
 var ClientTasksCapabilitySchema = looseObject({
   /**
    * Present if the client supports listing tasks.
@@ -31424,7 +31379,7 @@ var ClientCapabilitiesSchema = object2({
   /**
    * Experimental, non-standard capabilities that the client supports.
    */
-  experimental: recordOf(AssertObjectSchema).optional(),
+  experimental: record(string2(), AssertObjectSchema).optional(),
   /**
    * Present if the client supports sampling from an LLM.
    */
@@ -31459,7 +31414,7 @@ var ClientCapabilitiesSchema = object2({
   /**
    * Extensions that the client supports. Keys are extension identifiers (vendor-prefix/extension-name).
    */
-  extensions: recordOf(AssertObjectSchema).optional()
+  extensions: record(string2(), AssertObjectSchema).optional()
 });
 var InitializeRequestParamsSchema = BaseRequestParamsSchema.extend({
   /**
@@ -31477,7 +31432,7 @@ var ServerCapabilitiesSchema = object2({
   /**
    * Experimental, non-standard capabilities that the server supports.
    */
-  experimental: recordOf(AssertObjectSchema).optional(),
+  experimental: record(string2(), AssertObjectSchema).optional(),
   /**
    * Present if the server supports sending log messages to the client.
    */
@@ -31524,7 +31479,7 @@ var ServerCapabilitiesSchema = object2({
   /**
    * Extensions that the server supports. Keys are extension identifiers (vendor-prefix/extension-name).
    */
-  extensions: recordOf(AssertObjectSchema).optional()
+  extensions: record(string2(), AssertObjectSchema).optional()
 });
 var InitializeResultSchema = ResultSchema.extend({
   /**
@@ -31640,7 +31595,7 @@ var ListTasksRequestSchema = PaginatedRequestSchema.extend({
   method: literal("tasks/list")
 });
 var ListTasksResultSchema = PaginatedResultSchema.extend({
-  tasks: arrayOf(TaskSchema)
+  tasks: array(TaskSchema)
 });
 var CancelTaskRequestSchema = RequestSchema.extend({
   method: literal("tasks/cancel"),
@@ -31689,7 +31644,7 @@ var AnnotationsSchema = object2({
   /**
    * Intended audience(s) for the resource.
    */
-  audience: arrayOf(RoleSchema).optional(),
+  audience: array(RoleSchema).optional(),
   /**
    * Importance hint for the resource, from 0 (least) to 1 (most).
    */
@@ -31763,13 +31718,13 @@ var ListResourcesRequestSchema = PaginatedRequestSchema.extend({
   method: literal("resources/list")
 });
 var ListResourcesResultSchema = PaginatedResultSchema.extend({
-  resources: arrayOf(ResourceSchema)
+  resources: array(ResourceSchema)
 });
 var ListResourceTemplatesRequestSchema = PaginatedRequestSchema.extend({
   method: literal("resources/templates/list")
 });
 var ListResourceTemplatesResultSchema = PaginatedResultSchema.extend({
-  resourceTemplates: arrayOf(ResourceTemplateSchema)
+  resourceTemplates: array(ResourceTemplateSchema)
 });
 var ResourceRequestParamsSchema = BaseRequestParamsSchema.extend({
   /**
@@ -31785,7 +31740,7 @@ var ReadResourceRequestSchema = RequestSchema.extend({
   params: ReadResourceRequestParamsSchema
 });
 var ReadResourceResultSchema = ResultSchema.extend({
-  contents: arrayOf(union([TextResourceContentsSchema, BlobResourceContentsSchema]))
+  contents: array(union([TextResourceContentsSchema, BlobResourceContentsSchema]))
 });
 var ResourceListChangedNotificationSchema = NotificationSchema.extend({
   method: literal("notifications/resources/list_changed"),
@@ -31835,7 +31790,7 @@ var PromptSchema = object2({
   /**
    * A list of arguments to use for templating the prompt.
    */
-  arguments: optional(arrayOf(PromptArgumentSchema)),
+  arguments: optional(array(PromptArgumentSchema)),
   /**
    * See [MCP specification](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/47339c03c143bb4ec01a26e721a1b8fe66634ebe/docs/specification/draft/basic/index.mdx#general-fields)
    * for notes on _meta usage.
@@ -31846,7 +31801,7 @@ var ListPromptsRequestSchema = PaginatedRequestSchema.extend({
   method: literal("prompts/list")
 });
 var ListPromptsResultSchema = PaginatedResultSchema.extend({
-  prompts: arrayOf(PromptSchema)
+  prompts: array(PromptSchema)
 });
 var GetPromptRequestParamsSchema = BaseRequestParamsSchema.extend({
   /**
@@ -31856,7 +31811,7 @@ var GetPromptRequestParamsSchema = BaseRequestParamsSchema.extend({
   /**
    * Arguments to use for templating the prompt.
    */
-  arguments: recordOf(string2()).optional()
+  arguments: record(string2(), string2()).optional()
 });
 var GetPromptRequestSchema = RequestSchema.extend({
   method: literal("prompts/get"),
@@ -31973,7 +31928,7 @@ var GetPromptResultSchema = ResultSchema.extend({
    * An optional description for the prompt.
    */
   description: string2().optional(),
-  messages: arrayOf(PromptMessageSchema)
+  messages: array(PromptMessageSchema)
 });
 var PromptListChangedNotificationSchema = NotificationSchema.extend({
   method: literal("notifications/prompts/list_changed"),
@@ -32042,8 +31997,8 @@ var ToolSchema = object2({
    */
   inputSchema: object2({
     type: literal("object"),
-    properties: recordOf(AssertObjectSchema).optional(),
-    required: arrayOf(string2()).optional()
+    properties: record(string2(), AssertObjectSchema).optional(),
+    required: array(string2()).optional()
   }).catchall(unknown()),
   /**
    * An optional JSON Schema 2020-12 object defining the structure of the tool's output
@@ -32052,8 +32007,8 @@ var ToolSchema = object2({
    */
   outputSchema: object2({
     type: literal("object"),
-    properties: recordOf(AssertObjectSchema).optional(),
-    required: arrayOf(string2()).optional()
+    properties: record(string2(), AssertObjectSchema).optional(),
+    required: array(string2()).optional()
   }).catchall(unknown()).optional(),
   /**
    * Optional additional tool information.
@@ -32073,7 +32028,7 @@ var ListToolsRequestSchema = PaginatedRequestSchema.extend({
   method: literal("tools/list")
 });
 var ListToolsResultSchema = PaginatedResultSchema.extend({
-  tools: arrayOf(ToolSchema)
+  tools: array(ToolSchema)
 });
 var CallToolResultSchema = ResultSchema.extend({
   /**
@@ -32082,7 +32037,7 @@ var CallToolResultSchema = ResultSchema.extend({
    * If the Tool does not define an outputSchema, this field MUST be present in the result.
    * For backwards compatibility, this field is always present, but it may be empty.
    */
-  content: arrayOf(ContentBlockSchema).default([]),
+  content: array(ContentBlockSchema).default([]),
   /**
    * An object containing structured tool output.
    *
@@ -32185,7 +32140,7 @@ var ModelPreferencesSchema = object2({
   /**
    * Optional hints to use for model selection.
    */
-  hints: arrayOf(ModelHintSchema).optional(),
+  hints: array(ModelHintSchema).optional(),
   /**
    * How much to prioritize cost when selecting a model.
    */
@@ -32211,7 +32166,7 @@ var ToolChoiceSchema = object2({
 var ToolResultContentSchema = object2({
   type: literal("tool_result"),
   toolUseId: string2().describe("The unique identifier for the corresponding tool call."),
-  content: arrayOf(ContentBlockSchema).default([]),
+  content: array(ContentBlockSchema).default([]),
   structuredContent: object2({}).loose().optional(),
   isError: boolean2().optional(),
   /**
@@ -32230,7 +32185,7 @@ var SamplingMessageContentBlockSchema = discriminatedUnion("type", [
 ]);
 var SamplingMessageSchema = object2({
   role: RoleSchema,
-  content: union([SamplingMessageContentBlockSchema, arrayOf(SamplingMessageContentBlockSchema)]),
+  content: union([SamplingMessageContentBlockSchema, array(SamplingMessageContentBlockSchema)]),
   /**
    * See [MCP specification](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/47339c03c143bb4ec01a26e721a1b8fe66634ebe/docs/specification/draft/basic/index.mdx#general-fields)
    * for notes on _meta usage.
@@ -32238,7 +32193,7 @@ var SamplingMessageSchema = object2({
   _meta: record(string2(), unknown()).optional()
 });
 var CreateMessageRequestParamsSchema = TaskAugmentedRequestParamsSchema.extend({
-  messages: arrayOf(SamplingMessageSchema),
+  messages: array(SamplingMessageSchema),
   /**
    * The server's preferences for which model to select. The client MAY modify or omit this request.
    */
@@ -32262,7 +32217,7 @@ var CreateMessageRequestParamsSchema = TaskAugmentedRequestParamsSchema.extend({
    * The client MAY choose to sample fewer tokens than the requested maximum.
    */
   maxTokens: number2().int(),
-  stopSequences: arrayOf(string2()).optional(),
+  stopSequences: array(string2()).optional(),
   /**
    * Optional metadata to pass through to the LLM provider. The format of this metadata is provider-specific.
    */
@@ -32271,7 +32226,7 @@ var CreateMessageRequestParamsSchema = TaskAugmentedRequestParamsSchema.extend({
    * Tools that the model may use during generation.
    * The client MUST return an error if this field is provided but ClientCapabilities.sampling.tools is not declared.
    */
-  tools: arrayOf(ToolSchema).optional(),
+  tools: array(ToolSchema).optional(),
   /**
    * Controls how the model uses tools.
    * The client MUST return an error if this field is provided but ClientCapabilities.sampling.tools is not declared.
@@ -32326,7 +32281,7 @@ var CreateMessageResultWithToolsSchema = ResultSchema.extend({
   /**
    * Response content. May be a single block or array. May include ToolUseContent if stopReason is "toolUse".
    */
-  content: union([SamplingMessageContentBlockSchema, arrayOf(SamplingMessageContentBlockSchema)])
+  content: union([SamplingMessageContentBlockSchema, array(SamplingMessageContentBlockSchema)])
 });
 var BooleanSchemaSchema = object2({
   type: literal("boolean"),
@@ -32355,14 +32310,14 @@ var UntitledSingleSelectEnumSchemaSchema = object2({
   type: literal("string"),
   title: string2().optional(),
   description: string2().optional(),
-  enum: arrayOf(string2()),
+  enum: array(string2()),
   default: string2().optional()
 });
 var TitledSingleSelectEnumSchemaSchema = object2({
   type: literal("string"),
   title: string2().optional(),
   description: string2().optional(),
-  oneOf: arrayOf(object2({
+  oneOf: array(object2({
     const: string2(),
     title: string2()
   })),
@@ -32372,8 +32327,8 @@ var LegacyTitledEnumSchemaSchema = object2({
   type: literal("string"),
   title: string2().optional(),
   description: string2().optional(),
-  enum: arrayOf(string2()),
-  enumNames: arrayOf(string2()).optional(),
+  enum: array(string2()),
+  enumNames: array(string2()).optional(),
   default: string2().optional()
 });
 var SingleSelectEnumSchemaSchema = union([UntitledSingleSelectEnumSchemaSchema, TitledSingleSelectEnumSchemaSchema]);
@@ -32385,9 +32340,9 @@ var UntitledMultiSelectEnumSchemaSchema = object2({
   maxItems: number2().optional(),
   items: object2({
     type: literal("string"),
-    enum: arrayOf(string2())
+    enum: array(string2())
   }),
-  default: arrayOf(string2()).optional()
+  default: array(string2()).optional()
 });
 var TitledMultiSelectEnumSchemaSchema = object2({
   type: literal("array"),
@@ -32396,12 +32351,12 @@ var TitledMultiSelectEnumSchemaSchema = object2({
   minItems: number2().optional(),
   maxItems: number2().optional(),
   items: object2({
-    anyOf: arrayOf(object2({
+    anyOf: array(object2({
       const: string2(),
       title: string2()
     }))
   }),
-  default: arrayOf(string2()).optional()
+  default: array(string2()).optional()
 });
 var MultiSelectEnumSchemaSchema = union([UntitledMultiSelectEnumSchemaSchema, TitledMultiSelectEnumSchemaSchema]);
 var EnumSchemaSchema = union([LegacyTitledEnumSchemaSchema, SingleSelectEnumSchemaSchema, MultiSelectEnumSchemaSchema]);
@@ -32423,8 +32378,8 @@ var ElicitRequestFormParamsSchema = TaskAugmentedRequestParamsSchema.extend({
    */
   requestedSchema: object2({
     type: literal("object"),
-    properties: recordOf(PrimitiveSchemaDefinitionSchema),
-    required: arrayOf(string2()).optional()
+    properties: record(string2(), PrimitiveSchemaDefinitionSchema),
+    required: array(string2()).optional()
   })
 });
 var ElicitRequestURLParamsSchema = TaskAugmentedRequestParamsSchema.extend({
@@ -32475,7 +32430,7 @@ var ElicitResultSchema = ResultSchema.extend({
    * Per MCP spec, content is "typically omitted" for decline/cancel actions.
    * We normalize null to undefined for leniency while maintaining type compatibility.
    */
-  content: preprocess((val) => val === null ? void 0 : val, recordOf(union([string2(), number2(), boolean2(), arrayOf(string2())])).optional())
+  content: preprocess((val) => val === null ? void 0 : val, record(string2(), union([string2(), number2(), boolean2(), array(string2())])).optional())
 });
 var ResourceTemplateReferenceSchema = object2({
   type: literal("ref/resource"),
@@ -32510,7 +32465,7 @@ var CompleteRequestParamsSchema = BaseRequestParamsSchema.extend({
     /**
      * Previously-resolved variables in a URI template or prompt.
      */
-    arguments: recordOf(string2()).optional()
+    arguments: record(string2(), string2()).optional()
   }).optional()
 });
 var CompleteRequestSchema = RequestSchema.extend({
@@ -32534,7 +32489,7 @@ var CompleteResultSchema = ResultSchema.extend({
     /**
      * An array of completion values. Must not exceed 100 items.
      */
-    values: limitIssues(array(string2()).max(100)),
+    values: array(string2()).max(100),
     /**
      * The total number of completion options available. This can exceed the number of values actually sent in the response.
      */
@@ -32565,7 +32520,7 @@ var ListRootsRequestSchema = RequestSchema.extend({
   params: BaseRequestParamsSchema.optional()
 });
 var ListRootsResultSchema = ResultSchema.extend({
-  roots: arrayOf(RootSchema)
+  roots: array(RootSchema)
 });
 var RootsListChangedNotificationSchema = NotificationSchema.extend({
   method: literal("notifications/roots/list_changed"),
@@ -36923,7 +36878,8 @@ var GitHubStars = class {
     }
     const args = ["api", "graphql", "-f", `query=${query}`];
     for (const [k, v] of Object.entries(variables)) {
-      if (typeof v === "number") args.push("-F", `${k}=${v}`);
+      if (Array.isArray(v)) args.push(...v.length ? v.flatMap((x) => ["-f", `${k}[]=${x}`]) : ["-f", `${k}[]`]);
+      else if (typeof v === "number") args.push("-F", `${k}=${v}`);
       else args.push("-f", `${k}=${String(v)}`);
     }
     const { stdout } = await this.#ghRunner(args);
@@ -37173,7 +37129,66 @@ var GitHubStars = class {
       };
     });
   }
-  async assignStarList({ fullName, listNames = [], confirm = false } = {}) {
+  /** Every star list of the viewer, with whether it holds the repo. Reads all pages, since a missed one would lose data on write. */
+  async #loadListMembership(fullName) {
+    if (this.#mock) {
+      return {
+        itemId: fullName,
+        lists: MOCK_LISTS.map(({ id, name: name2, items }) => ({ id, name: name2, hasRepo: items.some((r) => r.full_name === fullName) }))
+      };
+    }
+    const [owner, name] = fullName.split("/");
+    const lists = [];
+    let itemId;
+    let cursor;
+    do {
+      const data = await this.#runGraphql(`
+        query($owner: String!, $name: String!, $cursor: String) {
+          repository(owner: $owner, name: $name) { id }
+          viewer {
+            lists(first: 50, after: $cursor) {
+              pageInfo { hasNextPage endCursor }
+              nodes {
+                id name
+                items(first: 100) { pageInfo { hasNextPage endCursor } nodes { ... on Repository { id } } }
+              }
+            }
+          }
+        }
+      `, { owner, name, ...cursor ? { cursor } : {} });
+      itemId = data?.repository?.id;
+      if (!itemId) throw new Error(`Repository not found: ${fullName}`);
+      const page = data.viewer?.lists;
+      if (!page?.nodes) throw new Error("Could not read current star lists; nothing was changed");
+      for (const list of page.nodes) {
+        let items = list.items;
+        let hasRepo = false;
+        for (; ; ) {
+          if (!items?.nodes) throw new Error(`Could not read star list "${list.name}"; nothing was changed`);
+          hasRepo = items.nodes.some((n) => n?.id === itemId);
+          if (hasRepo || !items.pageInfo?.hasNextPage) break;
+          const more = await this.#runGraphql(`
+            query($listId: ID!, $cursor: String) {
+              node(id: $listId) {
+                ... on UserList {
+                  items(first: 100, after: $cursor) { pageInfo { hasNextPage endCursor } nodes { ... on Repository { id } } }
+                }
+              }
+            }
+          `, { listId: list.id, cursor: items.pageInfo.endCursor });
+          items = more?.node?.items;
+        }
+        lists.push({ id: list.id, name: sanitizeText(list.name, 100), hasRepo });
+      }
+      cursor = page.pageInfo?.hasNextPage ? page.pageInfo.endCursor : null;
+    } while (cursor);
+    return { itemId, lists };
+  }
+  /**
+   * Add a repo to star lists, keeping the lists it is already in. Lists are only left when named in removeFromLists.
+   * GitHub's mutation replaces the full set, so the current set is read first and unknown names are refused.
+   */
+  async assignStarList({ fullName, listNames = [], removeFromLists = [], confirm = false } = {}) {
     if (confirm !== true) {
       throw new Error("Confirmation required: pass confirm=true to mutate GitHub star lists");
     }
@@ -37181,31 +37196,47 @@ var GitHubStars = class {
       throw new Error("Invalid repository slug: expected owner/repo");
     }
     if (!Array.isArray(listNames)) throw new Error("listNames must be an array");
-    const [owner, name] = fullName.split("/");
-    if (this.#mock) {
-      this.clearCache();
-      return { ok: true, mock: true, fullName, assignedLists: listNames };
+    if (!Array.isArray(removeFromLists)) throw new Error("removeFromLists must be an array");
+    if (!listNames.length && !removeFromLists.length) {
+      throw new Error("Name at least one list in listNames or removeFromLists");
     }
-    const meta3 = await this.#runGraphql(`
-      query($owner: String!, $name: String!) {
-        repository(owner: $owner, name: $name) { id }
-        viewer { lists(first: 50) { nodes { id name } } }
-      }
-    `, { owner, name });
-    const itemId = meta3?.repository?.id;
-    if (!itemId) throw new Error(`Repository not found: ${fullName}`);
-    const allNodes = meta3?.viewer?.lists?.nodes ?? [];
-    const wanted = new Set(listNames.map((n) => String(n).trim().toLowerCase()));
-    const listIds = allNodes.filter((n) => wanted.has(n.name.toLowerCase())).map((n) => n.id);
-    await this.#runGraphql(`
-      mutation($itemId: ID!, $listIds: [ID!]!) {
-        updateUserListsForItem(input: { itemId: $itemId, listIds: $listIds }) {
-          lists { id name }
+    const { itemId, lists } = await this.#loadListMembership(fullName);
+    const key = (n) => sanitizeText(String(n), 100).toLowerCase();
+    const resolve = (names) => names.map((n) => {
+      const found = lists.filter((l) => key(l.name) === key(n));
+      if (found.length === 1) return found[0];
+      const problem = found.length ? "Ambiguous" : "Unknown";
+      throw new Error(`${problem} star list "${n}"; nothing was changed. Available lists: ${lists.map((l) => l.name).join(", ")}`);
+    });
+    const add = new Set(resolve(listNames));
+    const remove = new Set(resolve(removeFromLists));
+    const both = [...add].find((l) => remove.has(l));
+    if (both) throw new Error(`Star list "${both.name}" is in both listNames and removeFromLists; nothing was changed`);
+    const before = lists.filter((l) => l.hasRepo);
+    const target = lists.filter((l) => (l.hasRepo || add.has(l)) && !remove.has(l));
+    const changed = target.length !== before.length || target.some((l) => !l.hasRepo);
+    let after = target;
+    if (changed && !this.#mock) {
+      const res = await this.#runGraphql(`
+        mutation($itemId: ID!, $listIds: [ID!]!) {
+          updateUserListsForItem(input: { itemId: $itemId, listIds: $listIds }) {
+            lists { id name }
+          }
         }
-      }
-    `, { itemId, listIds });
+      `, { itemId, listIds: target.map((l) => l.id) });
+      after = res?.updateUserListsForItem?.lists ?? target;
+    }
     this.clearCache();
-    return { ok: true, fullName, assignedLists: listNames, matchedListIds: listIds };
+    return {
+      ok: true,
+      ...this.#mock ? { mock: true } : {},
+      fullName,
+      changed,
+      assignedLists: [...add].map((l) => l.name),
+      removedLists: [...remove].map((l) => l.name),
+      listsBefore: before.map((l) => l.name),
+      listsAfter: after.map((l) => sanitizeText(l.name, 100))
+    };
   }
   /**
    * Diff live stars against the stored snapshot. save=false compares without writing anything
@@ -37806,10 +37837,11 @@ function createStarforgeServer(starsClient = new GitHubStars(), existingServer =
     "stars_assign_list",
     {
       title: "Assign Starred Repo to Lists",
-      description: "Assign a starred repository to named GitHub Star Lists. Requires explicit confirm=true.",
+      description: "Add a starred repository to named GitHub Star Lists, keeping the lists it is already in. Unknown list names are refused. Only lists named in removeFromLists are left. Returns the lists before and after. Requires explicit confirm=true.",
       inputSchema: external_exports.object({
         fullName: external_exports.string().min(3),
-        listNames: external_exports.array(external_exports.string().min(1)),
+        listNames: external_exports.array(external_exports.string().min(1)).optional(),
+        removeFromLists: external_exports.array(external_exports.string().min(1)).optional(),
         confirm: external_exports.boolean().optional()
       }),
       annotations: { readOnlyHint: false, destructiveHint: false },
@@ -37820,8 +37852,8 @@ function createStarforgeServer(starsClient = new GitHubStars(), existingServer =
         }
       }
     },
-    async ({ fullName, listNames, confirm }) => {
-      const data = await starsClient.assignStarList({ fullName, listNames, confirm: Boolean(confirm) });
+    async ({ fullName, listNames, removeFromLists, confirm }) => {
+      const data = await starsClient.assignStarList({ fullName, listNames, removeFromLists, confirm: Boolean(confirm) });
       return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }], structuredContent: data };
     }
   );

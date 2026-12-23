@@ -275,10 +275,11 @@ export function createStarforgeServer(starsClient = new GitHubStars(), existingS
     'stars_assign_list',
     {
       title: 'Assign Starred Repo to Lists',
-      description: 'Assign a starred repository to named GitHub Star Lists. Requires explicit confirm=true.',
+      description: 'Add a starred repository to named GitHub Star Lists, keeping the lists it is already in. Unknown list names are refused. Only lists named in removeFromLists are left. Returns the lists before and after. Requires explicit confirm=true.',
       inputSchema: z.object({
         fullName: z.string().min(3),
-        listNames: z.array(z.string().min(1)),
+        listNames: z.array(z.string().min(1)).optional(),
+        removeFromLists: z.array(z.string().min(1)).optional(),
         confirm: z.boolean().optional()
       }),
       annotations: { readOnlyHint: false, destructiveHint: false },
@@ -289,8 +290,8 @@ export function createStarforgeServer(starsClient = new GitHubStars(), existingS
         }
       }
     },
-    async ({ fullName, listNames, confirm }) => {
-      const data = await starsClient.assignStarList({ fullName, listNames, confirm: Boolean(confirm) });
+    async ({ fullName, listNames, removeFromLists, confirm }) => {
+      const data = await starsClient.assignStarList({ fullName, listNames, removeFromLists, confirm: Boolean(confirm) });
       return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }], structuredContent: data };
     }
   );
