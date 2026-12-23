@@ -19,6 +19,89 @@ import {
   loadStarTrendHistory
 } from '../src/core/github-stars.mjs';
 
+// Fake gh: repo R is in list A, plus list B via a second page of items when pagedB is set.
+function fakeListApi({ pagedB = false } = {}) {
+  const mutations = [];
+  const page = (ids, hasNextPage = false) => ({ pageInfo: { hasNextPage, endCursor: hasNextPage ? 'C1' : null }, nodes: ids.map((id) => ({ id })) });
+  const names = { LA: 'alpha', LB: 'beta', LC: 'gamma' };
+  const gs = new GitHubStars({
+    token: '',
+    _mock: false,
+    _ghRunner: async (args) => {
+      const query = args.find((a) => a.startsWith('query='));
+      if (query.includes('mutation')) {
+        const ids = args.filter((a) => a.startsWith('listIds[]=')).map((a) => a.slice('listIds[]='.length));
+        mutations.push({ ids, args });
+        return { stdout: JSON.stringify({ data: { updateUserListsForItem: { lists: ids.map((id) => ({ id, name: names[id] })) } } }) };
+      }
+      if (query.includes('node(id: $listId)')) {
+        assert.ok(args.includes('listId=LB') && args.includes('cursor=C1'));
+        return { stdout: JSON.stringify({ data: { node: { items: page(['R']) } } }) };
+      }
+      return {
+        stdout: JSON.stringify({
+          data: {
+            repository: { id: 'R' },
+            viewer: {
+              lists: {
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: [
+                  { id: 'LA', name: 'alpha', items: page(['R', 'X']) },
+                  { id: 'LB', name: 'beta', items: page(['X'], pagedB) },
+                  { id: 'LC', name: 'gamma', items: page([]) }
+                ]
+              }
+            }
+          }
+        })
+      };
+    }
+  });
+  return { gs, mutations };
+}
+
+describe('assignStarList — keeps existing lists (fake network)', () => {
+  const base = { fullName: 'o/r', confirm: true };
+
+  it('adds to the current lists and returns before and after', async () => {
+    const { gs, mutations } = fakeListApi();
+    const res = await gs.assignStarList({ ...base, listNames: ['Beta'] });
+    assert.deepEqual(mutations.map((m) => m.ids), [['LA', 'LB']]);
+    assert.deepEqual(res.listsBefore, ['alpha']);
+    assert.deepEqual(res.listsAfter, ['alpha', 'beta']);
+  });
+
+  it('finds current membership beyond the first page of a list', async () => {
+    const { gs, mutations } = fakeListApi({ pagedB: true });
+    await gs.assignStarList({ ...base, listNames: ['gamma'] });
+    assert.deepEqual(mutations.map((m) => m.ids), [['LA', 'LB', 'LC']]);
+  });
+
+  it('sends nothing when any list name is unknown, or none is given', async () => {
+    const { gs, mutations } = fakeListApi();
+    await assert.rejects(() => gs.assignStarList({ ...base, listNames: ['beta', 'gama'] }), /Unknown star list "gama"/);
+    await assert.rejects(() => gs.assignStarList({ ...base, removeFromLists: ['alhpa'] }), /Unknown star list "alhpa"/);
+    await assert.rejects(() => gs.assignStarList({ ...base, listNames: [] }), /at least one list/);
+    await assert.rejects(() => gs.assignStarList({ ...base, listNames: ['beta'], removeFromLists: ['beta'] }), /both/);
+    assert.equal(mutations.length, 0);
+  });
+
+  it('removes only what removeFromLists names, and can leave the last list', async () => {
+    const { gs, mutations } = fakeListApi();
+    const res = await gs.assignStarList({ ...base, removeFromLists: ['alpha'] });
+    assert.deepEqual(res.listsAfter, []);
+    assert.deepEqual(mutations[0].ids, []);
+    assert.ok(mutations[0].args.includes('listIds[]'));
+  });
+
+  it('skips the write when nothing would change', async () => {
+    const { gs, mutations } = fakeListApi();
+    const res = await gs.assignStarList({ ...base, listNames: ['alpha'] });
+    assert.equal(res.changed, false);
+    assert.equal(mutations.length, 0);
+  });
+});
+
 describe('GitHubStars — GraphQL star lists & caching', () => {
   it('lists all mock star collections with counts', async () => {
     const gs = new GitHubStars({ _mock: true });

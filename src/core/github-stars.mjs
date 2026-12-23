@@ -243,7 +243,9 @@ export class GitHubStars {
 
     const args = ['api', 'graphql', '-f', `query=${query}`];
     for (const [k, v] of Object.entries(variables)) {
-      if (typeof v === 'number') args.push('-F', `${k}=${v}`);
+      // gh builds a JSON array from repeated key[]=value fields; a bare key[] is an empty array
+      if (Array.isArray(v)) args.push(...(v.length ? v.flatMap((x) => ['-f', `${k}[]=${x}`]) : ['-f', `${k}[]`]));
+      else if (typeof v === 'number') args.push('-F', `${k}=${v}`);
       else args.push('-f', `${k}=${String(v)}`);
     }
     const { stdout } = await this.#ghRunner(args);
@@ -511,7 +513,68 @@ export class GitHubStars {
     });
   }
 
-  async assignStarList({ fullName, listNames = [], confirm = false } = {}) {
+  /** Every star list of the viewer, with whether it holds the repo. Reads all pages, since a missed one would lose data on write. */
+  async #loadListMembership(fullName) {
+    if (this.#mock) {
+      return {
+        itemId: fullName,
+        lists: MOCK_LISTS.map(({ id, name, items }) => ({ id, name, hasRepo: items.some((r) => r.full_name === fullName) }))
+      };
+    }
+
+    const [owner, name] = fullName.split('/');
+    const lists = [];
+    let itemId;
+    let cursor;
+    do {
+      const data = await this.#runGraphql(`
+        query($owner: String!, $name: String!, $cursor: String) {
+          repository(owner: $owner, name: $name) { id }
+          viewer {
+            lists(first: 50, after: $cursor) {
+              pageInfo { hasNextPage endCursor }
+              nodes {
+                id name
+                items(first: 100) { pageInfo { hasNextPage endCursor } nodes { ... on Repository { id } } }
+              }
+            }
+          }
+        }
+      `, { owner, name, ...(cursor ? { cursor } : {}) });
+      itemId = data?.repository?.id;
+      if (!itemId) throw new Error(`Repository not found: ${fullName}`);
+      const page = data.viewer?.lists;
+      if (!page?.nodes) throw new Error('Could not read current star lists; nothing was changed');
+      for (const list of page.nodes) {
+        let items = list.items;
+        let hasRepo = false;
+        for (;;) {
+          if (!items?.nodes) throw new Error(`Could not read star list "${list.name}"; nothing was changed`);
+          hasRepo = items.nodes.some((n) => n?.id === itemId);
+          if (hasRepo || !items.pageInfo?.hasNextPage) break;
+          const more = await this.#runGraphql(`
+            query($listId: ID!, $cursor: String) {
+              node(id: $listId) {
+                ... on UserList {
+                  items(first: 100, after: $cursor) { pageInfo { hasNextPage endCursor } nodes { ... on Repository { id } } }
+                }
+              }
+            }
+          `, { listId: list.id, cursor: items.pageInfo.endCursor });
+          items = more?.node?.items;
+        }
+        lists.push({ id: list.id, name: sanitizeText(list.name, 100), hasRepo });
+      }
+      cursor = page.pageInfo?.hasNextPage ? page.pageInfo.endCursor : null;
+    } while (cursor);
+    return { itemId, lists };
+  }
+
+  /**
+   * Add a repo to star lists, keeping the lists it is already in. Lists are only left when named in removeFromLists.
+   * GitHub's mutation replaces the full set, so the current set is read first and unknown names are refused.
+   */
+  async assignStarList({ fullName, listNames = [], removeFromLists = [], confirm = false } = {}) {
     if (confirm !== true) {
       throw new Error('Confirmation required: pass confirm=true to mutate GitHub star lists');
     }
@@ -519,36 +582,50 @@ export class GitHubStars {
       throw new Error('Invalid repository slug: expected owner/repo');
     }
     if (!Array.isArray(listNames)) throw new Error('listNames must be an array');
-    const [owner, name] = fullName.split('/');
-
-    if (this.#mock) {
-      this.clearCache();
-      return { ok: true, mock: true, fullName, assignedLists: listNames };
+    if (!Array.isArray(removeFromLists)) throw new Error('removeFromLists must be an array');
+    if (!listNames.length && !removeFromLists.length) {
+      throw new Error('Name at least one list in listNames or removeFromLists');
     }
 
-    const meta = await this.#runGraphql(`
-      query($owner: String!, $name: String!) {
-        repository(owner: $owner, name: $name) { id }
-        viewer { lists(first: 50) { nodes { id name } } }
-      }
-    `, { owner, name });
+    const { itemId, lists } = await this.#loadListMembership(fullName);
+    const key = (n) => sanitizeText(String(n), 100).toLowerCase();
+    const resolve = (names) => names.map((n) => {
+      const found = lists.filter((l) => key(l.name) === key(n));
+      if (found.length === 1) return found[0];
+      const problem = found.length ? 'Ambiguous' : 'Unknown';
+      throw new Error(`${problem} star list "${n}"; nothing was changed. Available lists: ${lists.map((l) => l.name).join(', ')}`);
+    });
+    const add = new Set(resolve(listNames));
+    const remove = new Set(resolve(removeFromLists));
+    const both = [...add].find((l) => remove.has(l));
+    if (both) throw new Error(`Star list "${both.name}" is in both listNames and removeFromLists; nothing was changed`);
 
-    const itemId = meta?.repository?.id;
-    if (!itemId) throw new Error(`Repository not found: ${fullName}`);
-    const allNodes = meta?.viewer?.lists?.nodes ?? [];
-    const wanted = new Set(listNames.map((n) => String(n).trim().toLowerCase()));
-    const listIds = allNodes.filter((n) => wanted.has(n.name.toLowerCase())).map((n) => n.id);
-
-    await this.#runGraphql(`
-      mutation($itemId: ID!, $listIds: [ID!]!) {
-        updateUserListsForItem(input: { itemId: $itemId, listIds: $listIds }) {
-          lists { id name }
+    const before = lists.filter((l) => l.hasRepo);
+    const target = lists.filter((l) => (l.hasRepo || add.has(l)) && !remove.has(l));
+    const changed = target.length !== before.length || target.some((l) => !l.hasRepo);
+    let after = target;
+    if (changed && !this.#mock) {
+      const res = await this.#runGraphql(`
+        mutation($itemId: ID!, $listIds: [ID!]!) {
+          updateUserListsForItem(input: { itemId: $itemId, listIds: $listIds }) {
+            lists { id name }
+          }
         }
-      }
-    `, { itemId, listIds });
+      `, { itemId, listIds: target.map((l) => l.id) });
+      after = res?.updateUserListsForItem?.lists ?? target;
+    }
 
     this.clearCache();
-    return { ok: true, fullName, assignedLists: listNames, matchedListIds: listIds };
+    return {
+      ok: true,
+      ...(this.#mock ? { mock: true } : {}),
+      fullName,
+      changed,
+      assignedLists: [...add].map((l) => l.name),
+      removedLists: [...remove].map((l) => l.name),
+      listsBefore: before.map((l) => l.name),
+      listsAfter: after.map((l) => sanitizeText(l.name, 100))
+    };
   }
 
   /**

@@ -1,6 +1,10 @@
 # CHANGELOG — antigravity-starforge-mcp
 
 ## [Unreleased]
+- Fixed: `stars_assign_list` removed a repo from every list it was not told about, and a mistyped name could remove it from all of them. It now adds to the current lists, refuses unknown names, removes only through `removeFromLists`, and returns `listsBefore` and `listsAfter`.
+- Fixed: assigning a repo to two or more lists through `gh` sent the ids as one string.
+- Fixed: the workbench preselects the suggested list, and shows failed tool calls as errors.
+
 Ported from the private star-hub dashboard:
 - `stars_daily_delta` matches repos by GitHub id: renames and transfers become change alerts instead of unstar + new star. License and default-branch changes are alerts too. Adds `gains`, `newlyArchived`, `rising` (per-repo star series after 3+ snapshots), `previousUpdatedAt`, `saved` and `guard`.
 - Snapshots are not saved when the star count drops by more than half (likely a failed fetch).
