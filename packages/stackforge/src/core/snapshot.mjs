@@ -20,7 +20,7 @@ function diffList(prev = [], curr = []) {
 /**
  * Compare current snapshot against saved baseline in dataRoot/scratch/ and update baseline.
  */
-export async function computeDailyDelta(currentSnapshot, { dataRoot }) {
+export async function computeDailyDelta(currentSnapshot, { dataRoot, save = true }) {
   const scratchDir = path.join(dataRoot, 'scratch');
   await fs.mkdir(scratchDir, { recursive: true });
   const snapPath = path.join(scratchDir, 'stackforge-snapshot.json');
@@ -37,7 +37,7 @@ export async function computeDailyDelta(currentSnapshot, { dataRoot }) {
     hasBaseline: hasPrev,
     previousAt: hasPrev ? prev.generatedAt : null,
     currentAt: currentSnapshot.generatedAt,
-    scoreDelta: hasPrev ? (currentSnapshot.score ?? 0) - (prev.score ?? 0) : 0,
+    scoreDelta: !hasPrev ? 0 : currentSnapshot.score == null || prev.score == null ? null : currentSnapshot.score - prev.score,
     tokenDelta: hasPrev ? (currentSnapshot.alwaysOnTokens ?? 0) - (prev.alwaysOnTokens ?? 0) : 0,
     added: {
       skills: skillDiff.added,
@@ -50,6 +50,8 @@ export async function computeDailyDelta(currentSnapshot, { dataRoot }) {
       mcps: mcpDiff.removed
     }
   };
+
+  if (!save) return delta;
 
   await fs.writeFile(snapPath, JSON.stringify(currentSnapshot, null, 2), 'utf8');
   const histRaw = await readJsoncSafe(histPath);

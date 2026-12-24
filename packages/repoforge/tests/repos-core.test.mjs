@@ -170,11 +170,10 @@ describe('GitHubRepos — search, details, audit, language summary & security', 
     assert.equal(byQuery.items[0].name, 'pagelens-ext');
   });
 
-  it('rejects path-traversal or invalid slugs in getDetails and invalid owner handles', async () => {
+  it('rejects path-traversal or invalid slugs in getDetails', async () => {
     const gr = new GitHubRepos({ _mock: true });
     await assert.rejects(() => gr.getDetails('../../etc/passwd'), /Invalid repository slug/);
     await assert.rejects(() => gr.getDetails('noslash'), /Invalid repository slug/);
-    await assert.rejects(() => gr.auditPortfolio({ owner: 'bad/owner' }), /Invalid GitHub owner/);
   });
 
   it('audits portfolio readiness across all repos or non-forks only and computes language summary', async () => {
@@ -332,7 +331,11 @@ describe('Major Upgrades — Security Score, BM25 Search, Local Drift, CI Logs, 
         () => scaffoldRepoHygiene({ fullName: 'OxDurgeshxO/agy-forge', files: ['SECURITY.md'], searchRoots: [tmp] }),
         /Confirmation required/i
       );
+      const _gitRunner = async () => ({ stdout: 'https://github.com/OxDurgeshxO/agy-forge.git\n' });
+      const other = scaffoldRepoHygiene({ fullName: 'other-owner/agy-forge', files: ['README.md'], searchRoots: [tmp], confirm: true, _gitRunner });
+      await assert.rejects(() => other, /Local clone not found/);
       const created = await scaffoldRepoHygiene({
+        _gitRunner,
         fullName: 'OxDurgeshxO/agy-forge',
         files: ['SECURITY.md', 'LICENSE'],
         searchRoots: [tmp],
@@ -341,6 +344,10 @@ describe('Major Upgrades — Security Score, BM25 Search, Local Drift, CI Logs, 
       assert.equal(created.written.length, 2);
       const secText = await fs.readFile(path.join(repoDir, 'SECURITY.md'), 'utf8');
       assert.ok(secText.includes('Security Policy'));
+
+      const again = await scaffoldRepoHygiene({ fullName: 'OxDurgeshxO/agy-forge', files: ['SECURITY.md'], searchRoots: [tmp], confirm: true, overwrite: true, _gitRunner });
+      assert.deepEqual(again.written, []);
+      assert.deepEqual(again.skipped, ['SECURITY.md']);
     } finally {
       await fs.rm(tmp, { recursive: true, force: true });
     }
@@ -364,7 +371,7 @@ describe('Major Upgrades — Security Score, BM25 Search, Local Drift, CI Logs, 
     assert.ok(logs.excerpt.includes('AssertionError'));
 
     const mockGr = new GitHubRepos({ _mock: true });
-    const showcase = await generateProfileShowcase(mockGr, { owner: 'OxDurgeshxO' });
+    const showcase = await generateProfileShowcase(mockGr);
     assert.ok(showcase.markdown.includes('OxDurgeshxO'));
     assert.ok(showcase.markdown.includes('agy-forge'));
   });
@@ -442,6 +449,7 @@ describe('Regression fixes — inflight dedup, token fallback & topic replacemen
 
     const calls = [];
     const grGh = new GitHubRepos({
+      allowedOwners: ['OxDurgeshxO'],
       _ghRunner: async (args, opts) => {
         calls.push({ args, input: opts?.input });
         return { stdout: '{}' };

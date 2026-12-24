@@ -103,8 +103,9 @@ export async function buildHealthReport(opts = {}, preloaded = null) {
     }
   }
 
-  const score = scorecard?.score ?? 100;
-  const grade = scorecard?.grade ?? 'A+';
+  // No scorecard means unknown, not perfect. Mock mode keeps its fixture value.
+  const score = scorecard?.score ?? (mock ? 100 : null);
+  const grade = scorecard?.grade ?? (mock ? 'A+' : null);
   const gaps = [];
 
   if (mcps.summary?.missingInstructions > 0) {

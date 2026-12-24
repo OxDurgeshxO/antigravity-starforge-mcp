@@ -69,6 +69,12 @@ async function callTool(request: { name: string; arguments: Record<string, unkno
   return res;
 }
 
+/** The user already pressed Confirm: fetch the preview code, then make the change. */
+async function confirmedWrite(name: string, args: Record<string, unknown>): Promise<any> {
+  const preview = await callTool({ name, arguments: args });
+  return callTool({ name, arguments: { ...args, confirm: true, previewCode: preview?.structuredContent?.previewCode } });
+}
+
 const els = {
   count: () => document.getElementById('count')!,
   trendPill: () => document.getElementById('trend-pill')!,
@@ -175,7 +181,19 @@ function scoreStarMatch(r: StarRepo, q: string, terms: string[]): number {
   return score;
 }
 
+/** Rebuilding the page drops keyboard focus; put it back on the control at the same position. */
+function keepFocus(paint: () => void) {
+  const controls = () => [...document.querySelectorAll<HTMLElement>('button, input, select, a[href]')];
+  const at = controls().indexOf(document.activeElement as HTMLElement);
+  paint();
+  if (at >= 0) controls()[at]?.focus();
+}
+
 function render() {
+  keepFocus(paint);
+}
+
+function paint() {
   const q = els.search().value.trim().toLowerCase();
   const terms = q ? q.split(/[^a-z0-9]+/).filter(Boolean) : [];
   const lang = els.langFilter().value;
@@ -344,6 +362,7 @@ function render() {
       btn.type = 'button';
       btn.className = `btn ${act}${current === act ? ' active' : ''}`;
       btn.textContent = act;
+      btn.setAttribute('aria-pressed', String(current === act));
       btn.addEventListener('click', (ev) => {
         ev.stopPropagation();
         toggleTag(repo.full_name, act);
@@ -458,10 +477,7 @@ function render() {
         confirmBtn.disabled = true;
         try {
           setStatus(`Assigning ${repo.full_name} -> ${sel.value}…`);
-          const res = await callTool({
-            name: 'stars_assign_list',
-            arguments: { fullName: repo.full_name, listNames: [sel.value], confirm: true }
-          });
+          const res = await confirmedWrite('stars_assign_list', { fullName: repo.full_name, listNames: [sel.value] });
           activeAssignRepo = null;
           const now: string[] = res?.structuredContent?.listsAfter ?? [sel.value];
           setStatus(`Assigned ${repo.full_name} to "${sel.value}". Now in: ${now.join(', ')}.`);
