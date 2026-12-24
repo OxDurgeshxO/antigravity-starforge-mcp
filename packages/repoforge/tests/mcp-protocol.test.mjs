@@ -143,9 +143,12 @@ describe('MCP Protocol & SEP-1865 live stdio verification', () => {
     const wb = await client.request(14, 'tools/call', { name: 'open_repos_workbench', arguments: {} });
     assert.ok(wb.result?.structuredContent?.savedDecisions?.some((d) => d.fullName === 'OxDurgeshxO/agy-forge' && d.note === 'Flagship CLI'));
 
+    const updArgs = { fullName: 'OxDurgeshxO/agy-forge', description: 'Updated CLI' };
+    const preview = await client.request(19, 'tools/call', { name: 'repo_update_metadata', arguments: updArgs });
+    assert.equal(preview.result?.structuredContent?.after?.description, 'Updated CLI');
     const updOk = await client.request(15, 'tools/call', {
       name: 'repo_update_metadata',
-      arguments: { fullName: 'OxDurgeshxO/agy-forge', description: 'Updated CLI', confirm: true }
+      arguments: { ...updArgs, confirm: true, previewCode: preview.result.structuredContent.previewCode }
     });
     assert.equal(updOk.result?.structuredContent?.ok, true);
 
@@ -157,7 +160,7 @@ describe('MCP Protocol & SEP-1865 live stdio verification', () => {
 
     const scaffGuard = await client.request(18, 'tools/call', {
       name: 'repo_scaffold_hygiene',
-      arguments: { fullName: 'OxDurgeshxO/agy-forge', files: ['SECURITY.md'] }
+      arguments: { fullName: 'some-org/prod', files: ['SECURITY.md'] }
     });
     assert.equal(scaffGuard.result?.isError, true);
   });
@@ -190,7 +193,7 @@ describe('MCP Protocol & SEP-1865 live stdio verification', () => {
       name: 'repo_update_metadata',
       arguments: { fullName: 'OxDurgeshxO/agy-forge', description: 'Test' }
     });
-    assert.equal(guardRes.result?.isError, true);
+    assert.equal(guardRes.result?.structuredContent?.preview, true);
 
     const deltaRes = await client.request(12, 'tools/call', {
       name: 'repos_daily_delta',

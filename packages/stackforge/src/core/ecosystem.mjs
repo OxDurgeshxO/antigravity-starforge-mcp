@@ -69,7 +69,7 @@ export class StackForgeEngine {
 
   async getOverview({ refresh = false, dataRoot } = {}) {
     const state = await this.scanAll({ refresh });
-    const delta = dataRoot ? await this.getDailyDelta({ refresh, dataRoot }) : null;
+    const delta = dataRoot ? await this.getDailyDelta({ refresh, dataRoot, save: false }) : null;
     return JSON.parse(
       redactSecrets({
         generatedAt: state.generatedAt,
@@ -211,7 +211,7 @@ export class StackForgeEngine {
     );
   }
 
-  async getDailyDelta({ refresh = false, dataRoot } = {}) {
+  async getDailyDelta({ refresh = false, dataRoot , save = true } = {}) {
     const state = await this.scanAll({ refresh });
     const snapshot = {
       generatedAt: state.generatedAt,
@@ -230,14 +230,14 @@ export class StackForgeEngine {
         mcps: state.mcps.items.map((m) => m.name)
       }
     };
-    return computeDailyDelta(snapshot, { dataRoot });
+    return computeDailyDelta(snapshot, { dataRoot, save });
   }
 
   async getWorkbenchPayload({ category = 'overview', query = '', refresh = false, dataRoot, scratchRoot } = {}) {
     const state = await this.scanAll({ refresh });
     const [saved, delta] = await Promise.all([
       scratchRoot ? loadStackNotes({ scratchRoot }).catch(() => ({ decisions: [] })) : Promise.resolve({ decisions: [] }),
-      dataRoot ? this.getDailyDelta({ refresh, dataRoot }).catch(() => null) : Promise.resolve(null)
+      dataRoot ? this.getDailyDelta({ refresh, dataRoot, save: false }).catch(() => null) : Promise.resolve(null)
     ]);
     const dependencyGraph = buildDependencyGraph(state);
     const tokenBudget = computeTotalTokenBudget(state);

@@ -574,8 +574,8 @@ export class GitHubStars {
    * Add a repo to star lists, keeping the lists it is already in. Lists are only left when named in removeFromLists.
    * GitHub's mutation replaces the full set, so the current set is read first and unknown names are refused.
    */
-  async assignStarList({ fullName, listNames = [], removeFromLists = [], confirm = false } = {}) {
-    if (confirm !== true) {
+  async assignStarList({ fullName, listNames = [], removeFromLists = [], confirm = false, dryRun = false } = {}) {
+    if (confirm !== true && !dryRun) {
       throw new Error('Confirmation required: pass confirm=true to mutate GitHub star lists');
     }
     if (!fullName || !REPO_SLUG_RE.test(fullName) || fullName.includes('..')) {
@@ -604,7 +604,7 @@ export class GitHubStars {
     const target = lists.filter((l) => (l.hasRepo || add.has(l)) && !remove.has(l));
     const changed = target.length !== before.length || target.some((l) => !l.hasRepo);
     let after = target;
-    if (changed && !this.#mock) {
+    if (changed && !this.#mock && !dryRun) {
       const res = await this.#runGraphql(`
         mutation($itemId: ID!, $listIds: [ID!]!) {
           updateUserListsForItem(input: { itemId: $itemId, listIds: $listIds }) {
@@ -617,7 +617,7 @@ export class GitHubStars {
 
     this.clearCache();
     return {
-      ok: true,
+      ok: !dryRun,
       ...(this.#mock ? { mock: true } : {}),
       fullName,
       changed,

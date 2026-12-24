@@ -142,9 +142,14 @@ describe('MCP Protocol & SEP-1865 live stdio verification', () => {
     const wb = await client.request(13, 'tools/call', { name: 'open_stars_workbench', arguments: {} });
     assert.ok(wb.result?.structuredContent?.savedDecisions?.some((d) => d.fullName === 'github/github-mcp-server' && d.note === 'Core MCP reference'));
 
+    const assignArgs = { fullName: 'github/github-mcp-server', listNames: ['skills'] };
+    const preview = await client.request(19, 'tools/call', { name: 'stars_assign_list', arguments: { ...assignArgs, confirm: true } });
+    assert.equal(preview.result?.structuredContent?.preview, true);
+    const wrongCode = await client.request(20, 'tools/call', { name: 'stars_assign_list', arguments: { ...assignArgs, confirm: true, previewCode: 'nope' } });
+    assert.equal(wrongCode.result?.isError, true);
     const assignOk = await client.request(14, 'tools/call', {
       name: 'stars_assign_list',
-      arguments: { fullName: 'github/github-mcp-server', listNames: ['skills'], confirm: true }
+      arguments: { ...assignArgs, confirm: true, previewCode: preview.result.structuredContent.previewCode }
     });
     assert.equal(assignOk.result?.structuredContent?.ok, true);
 
@@ -181,7 +186,8 @@ describe('MCP Protocol & SEP-1865 live stdio verification', () => {
       name: 'stars_assign_list',
       arguments: { fullName: 'github/github-mcp-server', listNames: ['skills'] }
     });
-    assert.equal(guardRes.result?.isError, true);
+    assert.equal(guardRes.result?.structuredContent?.preview, true);
+    assert.equal(guardRes.result?.structuredContent?.ok, false);
 
     const deltaRes = await client.request(11, 'tools/call', {
       name: 'stars_daily_delta',

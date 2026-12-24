@@ -63,7 +63,7 @@ export function createStackforgeServer(engine = new StackForgeEngine(), existing
         '- Read-only discovery tools: `stack_overview`, `stack_list_category`, `stack_inspect_item`, `stack_hierarchy_map`, `stack_health_audit`, `stack_daily_delta`.',
         '- Launch visual 9-tab SEP-1865 workbench with `open_stack_workbench` (`{}` empty input supported).',
         '- App-only `app_save_stack_notes` is reserved for UI iframe calls and writes strictly inside `scratch/`.',
-        '- Secret Shield: zero raw credentials, tokens, or browser cookies/profiles are ever returned. Set `STACKFORGE_MOCK=1` for offline mock mode.'
+        '- Secret Shield: argument values are never returned and known credential formats are masked. Set `STACKFORGE_MOCK=1` for offline mock mode.'
       ].join('\n')
     }
   );
@@ -264,7 +264,7 @@ export function createStackforgeServer(engine = new StackForgeEngine(), existing
         content: [
           {
             type: 'text',
-            text: `Opened StackForge Workbench (${payload.skills.counts.totalActive} skills, ${payload.mcps.summary.schemaServers} MCPs, ${payload.plugins.counts.total} plugins, ${payload.clis.counts.installed}/${payload.clis.counts.probed} CLIs, ${payload.extensions.counts.total} extensions, Health ${payload.health.score}/100 ${payload.health.grade}).`
+            text: `Opened StackForge Workbench (${payload.skills.counts.totalActive} skills, ${payload.mcps.summary.schemaServers} MCPs, ${payload.plugins.counts.total} plugins, ${payload.clis.counts.installed}/${payload.clis.counts.probed} CLIs, ${payload.extensions.counts.total} extensions, Health ${payload.health.score == null ? 'not available' : `${payload.health.score}/100 ${payload.health.grade}`}).`
           }
         ],
         structuredContent: payload

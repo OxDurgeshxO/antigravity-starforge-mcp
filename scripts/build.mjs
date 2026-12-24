@@ -1,19 +1,16 @@
 /**
  * scripts/build.mjs
  * Zero-Vite (ADR-001) single-file MCP App builder + server distributor.
- * Bundles src/app/workbench.ts with @modelcontextprotocol/ext-apps inline into dist/workbench.html,
- * and syncs plugin dist/ artifacts to ~/.gemini/config/plugins/starforge/dist/ if present.
+ * Bundles src/app/workbench.ts with @modelcontextprotocol/ext-apps inline into dist/workbench.html.
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import esbuild from 'esbuild';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const DIST = path.join(ROOT, 'dist');
-const PLUGIN_DIST = path.join(os.homedir(), '.gemini', 'config', 'plugins', 'starforge', 'dist');
 
 await fs.mkdir(DIST, { recursive: true });
 
@@ -52,14 +49,5 @@ await esbuild.build({
     js: `import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);`
   }
 });
-
-// 3. Mirror dist/ into Antigravity starforge plugin so ${PLUGIN_ROOT}/dist/server.mjs works standalone
-try {
-  await fs.mkdir(PLUGIN_DIST, { recursive: true });
-  await fs.copyFile(outHtml, path.join(PLUGIN_DIST, 'workbench.html'));
-  await fs.copyFile(path.join(DIST, 'server.mjs'), path.join(PLUGIN_DIST, 'server.mjs'));
-} catch (err) {
-  process.stderr.write(`[build] Plugin mirror skipped: ${err.message}\n`);
-}
 
 process.stdout.write(`[build] dist/workbench.html (${(htmlBytes / 1024).toFixed(1)} KiB) + dist/server.mjs ready\n`);

@@ -14,6 +14,7 @@ const SECRET_PATTERNS = [
   /gho_[a-zA-Z0-9]{20,}/g,
   /github_pat_[a-zA-Z0-9_]{20,}/g,
   /xox[baprs]-[a-zA-Z0-9\-]{10,}/g,
+  /(?:gh[usr]_|npm_|hf_|glpat-)[A-Za-z0-9\-_]{16,}/g,
   /Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi,
   /-----BEGIN (?:RSA |EC |OPENSSH |PGP )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |OPENSSH |PGP )?PRIVATE KEY-----/g
 ];
@@ -26,22 +27,38 @@ export function redactSecrets(input) {
   for (const rx of SECRET_PATTERNS) {
     out = out.replace(rx, '[REDACTED_SECRET_MATCH]');
   }
-  out = out.replace(/(--?[a-zA-Z0-9_-]*(?:token|key|secret|password|auth)[a-zA-Z0-9_-]*=)([^\s"'`]+)/gi, '$1[REDACTED_SECRET_MATCH]');
+  // Values stop at quotes and backslashes so redacting JSON text cannot break it
+  out = out.replace(/(--?[a-zA-Z0-9_-]*(?:token|key|secret|password|auth)[a-zA-Z0-9_-]*=)([^\s"'`\\]+)/gi, '$1[REDACTED_SECRET_MATCH]');
+  out = out.replace(/((?:api[_-]?key|token|secret|password)[a-zA-Z0-9_-]*(?:=|:\s+))([^\s"'`\\&,;}\]]+)/gi, '$1[REDACTED_SECRET_MATCH]');
+  out = out.replace(/(authorization:\s*(?:basic|token)\s+)[^\s"'`\\]+/gi, '$1[REDACTED_SECRET_MATCH]');
   return out;
+}
+
+/** Drop the login part, query string and fragment, where keys are usually carried. */
+function stripUrlSecrets(raw) {
+  try {
+    const u = new URL(raw);
+    return redactSecrets(`${u.protocol}//${u.host}${u.pathname}`);
+  } catch {
+    return '[unreadable URL]';
+  }
 }
 
 /**
  * Sanitize a single MCP server definition, stripping all secret values while keeping key names.
  */
 export function sanitizeMcpServerEntry(name, cfg = {}, extras = {}) {
-  const args = Array.isArray(cfg.args) ? cfg.args.map((a) => redactSecrets(String(a))) : [];
-  const url = cfg.url || cfg.serverUrl ? redactSecrets(String(cfg.url || cfg.serverUrl)) : null;
+  // Values can be secrets in any format, so only the flag names leave this function
+  const rawArgs = Array.isArray(cfg.args) ? cfg.args.map(String) : [];
+  const args = rawArgs.map((a) => a.match(/^--?[A-Za-z][A-Za-z0-9_-]*/)?.[0]).filter(Boolean);
+  const url = cfg.url || cfg.serverUrl ? stripUrlSecrets(String(cfg.url || cfg.serverUrl)) : null;
   return {
     name,
     transport: url ? 'http' : 'stdio',
-    command: cfg.command ? String(cfg.command) : null,
+    command: cfg.command ? redactSecrets(String(cfg.command)) : null,
     url,
     args,
+    argCount: rawArgs.length,
     disabled: Boolean(cfg.disabled),
     envKeys: cfg.env && typeof cfg.env === 'object' ? Object.keys(cfg.env) : [],
     headerKeys: cfg.headers && typeof cfg.headers === 'object' ? Object.keys(cfg.headers) : [],

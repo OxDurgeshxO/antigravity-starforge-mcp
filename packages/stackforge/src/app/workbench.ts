@@ -123,6 +123,15 @@ let diagResultText = '';
 const simDisabledPlugins = new Set<string>();
 const decisions = new Map<string, Decision>();
 
+/** Tool failures arrive as a normal result with isError set; turn them into exceptions so callers cannot report success. */
+async function callTool(request: { name: string; arguments: Record<string, unknown> }): Promise<any> {
+  const res: any = await app.callServerTool(request);
+  if (res?.isError) {
+    throw new Error(res.content?.find((c: any) => c.type === 'text')?.text || `${request.name} failed`);
+  }
+  return res;
+}
+
 const els = {
   healthPill: () => document.getElementById('health-pill')!,
   rulesPill: () => document.getElementById('rules-pill')!,
@@ -172,7 +181,7 @@ function updateTagSummary() {
 async function persistNotes() {
   try {
     els.status().textContent = 'Saving notes to scratch/…';
-    const res = await app.callServerTool({
+    const res = await callTool({
       name: 'app_save_stack_notes',
       arguments: { decisions: [...decisions.values()], filename: 'stack-triage.md' }
     });
@@ -190,7 +199,7 @@ async function runDiagnosticTool(target: 'harness' | 'workspace-fast' | 'doctor'
   diagResultText = `Running ${target}…`;
   render();
   try {
-    const res = await app.callServerTool({ name: 'stack_run_diagnostic', arguments: { target } });
+    const res = await callTool({ name: 'stack_run_diagnostic', arguments: { target } });
     const sc = (res as any)?.structuredContent;
     diagResultText = sc ? `[${sc.ok ? 'PASS' : 'FAIL'} exit ${sc.exitCode} · ${sc.durationMs}ms] ${sc.summary}\n${sc.output || ''}` : 'Completed.';
   } catch (err: any) {
@@ -204,7 +213,7 @@ async function runDiagnosticTool(target: 'harness' | 'workspace-fast' | 'doctor'
 async function generateFix(gapCode: string) {
   try {
     els.status().textContent = `Generating fix plan for ${gapCode}…`;
-    const res = await app.callServerTool({ name: 'app_generate_fix_plan', arguments: { gapCode } });
+    const res = await callTool({ name: 'app_generate_fix_plan', arguments: { gapCode } });
     const sc = (res as any)?.structuredContent;
     if (sc?.previewFile) {
       els.status().textContent = `Generated ${sc.previewFile} (${sc.steps?.length || 0} steps)`;
@@ -735,7 +744,19 @@ function renderGovernance(main: HTMLElement) {
   main.appendChild(meterCard);
 }
 
+/** Rebuilding the page drops keyboard focus; put it back on the control at the same position. */
+function keepFocus(paint: () => void) {
+  const controls = () => [...document.querySelectorAll<HTMLElement>('button, input, select, a[href]')];
+  const at = controls().indexOf(document.activeElement as HTMLElement);
+  paint();
+  if (at >= 0) controls()[at]?.focus();
+}
+
 function render() {
+  keepFocus(paint);
+}
+
+function paint() {
   if (!payload) return;
   renderTabs();
   const main = els.content();
@@ -744,12 +765,12 @@ function render() {
 
   const q = els.search().value.trim().toLowerCase();
   const h = payload.health;
-  els.healthPill().textContent = `Health: ${h.score}/100 (${h.grade})`;
+  els.healthPill().textContent = h.score == null ? 'Health: not available' : `Health: ${h.score}/100 (${h.grade})`;
   els.rulesPill().textContent = `Rules: ${payload.architecture.rulesBudget.alwaysOnTokens}/${payload.architecture.rulesBudget.ceiling}t`;
   els.rulesPill().className = `summary-pill ${payload.architecture.rulesBudget.alwaysOnTokens <= 4000 ? 'ok' : 'warn'}`;
   const d = payload.delta;
   els.trendPill().textContent = d?.hasBaseline
-    ? `Delta: score ${d.scoreDelta >= 0 ? '+' : ''}${d.scoreDelta} · rules ${d.tokenDelta >= 0 ? '+' : ''}${d.tokenDelta}t`
+    ? `Delta: score ${d.scoreDelta == null ? 'n/a' : `${d.scoreDelta >= 0 ? '+' : ''}${d.scoreDelta}`} · rules ${d.tokenDelta >= 0 ? '+' : ''}${d.tokenDelta}t`
     : 'Delta: baseline saved';
 
   if (activeTab === 'overview') {
@@ -945,7 +966,7 @@ async function triggerRefresh() {
   els.refreshBtn().disabled = true;
   els.refreshBtn().textContent = 'Scanning…';
   try {
-    const res = await app.callServerTool({ name: 'open_stack_workbench', arguments: { refresh: true, category: activeTab } });
+    const res = await callTool({ name: 'open_stack_workbench', arguments: { refresh: true, category: activeTab } });
     if ((res as any)?.structuredContent) {
       payload = (res as any).structuredContent;
       render();

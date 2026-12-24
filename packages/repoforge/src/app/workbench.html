@@ -75,6 +75,10 @@
   .save-actions { display: flex; gap: 8px; }
   .save-btn { background: var(--accent); color: #fff; border: none; border-radius: 6px; padding: 6px 14px; font-weight: 600; cursor: pointer; font-size: 12px; }
   .loading { padding: 28px; text-align: center; color: var(--muted); }
+  @media (max-width: 560px) {
+    .card-main { flex-direction: column; }
+    .actions { justify-content: flex-start; }
+  }
 </style>
 </head>
 <body>
@@ -88,7 +92,7 @@
   </div>
 </header>
 <div class="toolbar">
-  <input type="text" id="search" placeholder="Find a repository (/ to focus)…">
+  <input type="text" id="search" aria-label="Search" placeholder="Find a repository (/ to focus)…">
   <select id="type-filter" aria-label="Filter by repository type">
     <option value="all">Type: All</option>
     <option value="public">Public</option>
@@ -141,7 +145,7 @@
   </div>
   <pre class="showcase-pre" id="showcase-pre"></pre>
 </div>
-<div class="status"><span id="status">Connecting to Antigravity MCP host…</span><span id="tag-summary"></span></div>
+<div class="status"><span id="status" role="status">Connecting to Antigravity MCP host…</span><span id="tag-summary"></span></div>
 <main class="repo-list" id="repo-list"><div class="loading">Awaiting tool result…</div></main>
 <div class="save-bar">
   <span class="hotkey-hint">Keys: / search · j/k move · 1-4 tag · n note</span>
