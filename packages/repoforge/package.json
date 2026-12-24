@@ -3,7 +3,9 @@
   "version": "0.3.0",
   "description": "MCP server for all GitHub repositories (public, private, forks, archived, templates) & Portfolio Intelligence with SEP-1865 ui:// Workbench",
   "type": "module",
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "main": "dist/server.mjs",
   "scripts": {
     "start": "node src/mcp/server.mjs",
@@ -11,11 +13,18 @@
     "typecheck": "node --check src/core/github-repos.mjs && node --check src/mcp/server.mjs && node --check scripts/build.mjs",
     "test": "node --test tests/*.test.mjs"
   },
-  "keywords": ["mcp", "github", "repositories", "portfolio", "sep-1865", "antigravity"],
+  "keywords": [
+    "mcp",
+    "github",
+    "repositories",
+    "portfolio",
+    "sep-1865",
+    "antigravity"
+  ],
   "license": "MIT",
   "dependencies": {
     "@modelcontextprotocol/ext-apps": "^2.2.0",
-    "@modelcontextprotocol/sdk": "^1.32.2"
+    "@modelcontextprotocol/sdk": "^1.32.3"
   },
   "devDependencies": {
     "esbuild": "^0.28.2"
