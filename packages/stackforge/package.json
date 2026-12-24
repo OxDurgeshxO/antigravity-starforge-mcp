@@ -14,7 +14,7 @@
   "keywords": ["mcp", "antigravity", "skills", "plugins", "governance", "sep-1865"],
   "license": "MIT",
   "dependencies": {
-    "@modelcontextprotocol/ext-apps": "^2.1.0",
+    "@modelcontextprotocol/ext-apps": "^2.2.0",
     "@modelcontextprotocol/sdk": "^1.32.2"
   },
   "devDependencies": {
