@@ -60,12 +60,28 @@
   .save-actions { display: flex; gap: 8px; }
   .save-btn { background: var(--accent); color: #0c1219; border: none; border-radius: 6px; padding: 6px 14px; font-weight: 600; cursor: pointer; font-size: 12px; }
   .loading { padding: 28px; text-align: center; color: var(--muted); }
+  .queue-pill { cursor: pointer; background: transparent; font-family: inherit; }
+  .queue-pill[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+  .btn[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+  .btn:disabled { opacity: 0.5; cursor: default; }
+  #view-name { flex: 0 1 180px; min-width: 120px; }
+  .compare-box:empty { display: none; }
+  .compare-box { margin: 10px 16px 0; background: var(--surface); border: 1px solid var(--accent); border-radius: 8px; padding: 10px 14px; }
+  .compare-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+  .compare-head h2 { font-size: 13px; font-weight: 600; }
+  .compare-scroll { overflow-x: auto; }
+  .compare-box table { border-collapse: collapse; width: 100%; font-size: 12px; }
+  .compare-box th, .compare-box td { border-top: 1px solid var(--border); padding: 5px 8px; text-align: left; vertical-align: top; }
+  .compare-box thead th { border-top: none; color: var(--accent); }
+  .compare-box tbody th { color: var(--muted); font-weight: 500; white-space: nowrap; }
+  .muted { color: var(--muted); font-size: 11px; }
 </style>
 </head>
 <body>
 <header>
   <h1>StarForge Workbench</h1>
   <div class="header-meta">
+    <button type="button" class="summary-pill queue-pill" id="queue-pill" aria-pressed="false" title="Show archived and stale repos that need a keep or remove decision" hidden>Queue</button>
     <span class="summary-pill" id="trend-pill">Trend: —</span>
     <span class="badge" id="count">waiting</span>
   </div>
@@ -78,6 +94,7 @@
     <option value="">All Status</option>
     <option value="releases">Recent Releases (30d)</option>
     <option value="untriaged">Untriaged</option>
+    <option value="queue">Decision Queue (archived or stale)</option>
     <option value="keep">Keep</option>
     <option value="explore">Explore</option>
     <option value="archive">Archive</option>
@@ -102,10 +119,17 @@
   </select>
   <button type="button" id="bulk-apply" class="btn">Apply to Selected</button>
 </div>
-<div class="status"><span id="status">Connecting to Antigravity MCP host…</span><span id="tag-summary"></span></div>
+<div class="bulk-bar">
+  <select id="view-select" aria-label="Saved views"><option value="">No saved views yet</option></select>
+  <input type="text" id="view-name" maxlength="40" placeholder="Name this view…" aria-label="Name for the current view">
+  <button type="button" id="view-save" class="btn">Save View</button>
+  <button type="button" id="view-delete" class="btn" disabled>Delete View</button>
+</div>
+<div class="status"><span id="status" role="status" aria-live="polite">Connecting to Antigravity MCP host…</span><span id="tag-summary"></span></div>
+<section class="compare-box" id="compare-box" aria-label="Compare repositories"></section>
 <main class="repo-list" id="repo-list"><div class="loading">Awaiting tool result…</div></main>
 <div class="save-bar">
-  <span class="hotkey-hint">Keys: / search · j/k move · 1-4 tag · n note</span>
+  <span class="hotkey-hint">Keys: / search · j/k move · 1-4 tag · n note · c compare</span>
   <div class="save-actions">
     <button type="button" id="send-summary" class="btn">Send Summary to Chat</button>
     <button type="button" id="save-draft" class="save-btn">Save Draft</button>

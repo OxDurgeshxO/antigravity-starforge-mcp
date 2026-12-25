@@ -37524,10 +37524,42 @@ function buildStarDigest(result, releases = []) {
   ];
   return { title: `StarForge digest ${until}`, empty: false, markdown: lines.join("\n") + "\n" };
 }
-async function saveTriageDraft({ decisions = [], filename = "triage-draft.md", scratchRoot }) {
+var VIEW_TRIAGE = /* @__PURE__ */ new Set(["", "releases", "untriaged", "queue", "keep", "explore", "archive", "remove"]);
+var VIEW_SORT = /* @__PURE__ */ new Set(["pushed", "stars", "name"]);
+var MAX_SAVED_VIEWS = 20;
+function sanitizeViews(views = []) {
+  if (!Array.isArray(views)) return [];
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const v of views) {
+    const name = sanitizeText(v?.name, 40).replace(/\s+/g, " ");
+    if (!name || seen.has(name.toLowerCase())) continue;
+    seen.add(name.toLowerCase());
+    out.push({
+      name,
+      q: sanitizeText(v.q ?? "", 200),
+      list: sanitizeText(v.list ?? "", 100),
+      lang: sanitizeText(v.lang ?? "", 60),
+      triage: VIEW_TRIAGE.has(v.triage) ? v.triage : "",
+      sort: VIEW_SORT.has(v.sort) ? v.sort : "pushed"
+    });
+    if (out.length >= MAX_SAVED_VIEWS) break;
+  }
+  return out;
+}
+async function saveTriageDraft({ decisions = [], filename = "triage-draft.md", scratchRoot, views }) {
   if (!Array.isArray(decisions)) throw new Error("decisions must be an array");
   const resolved = resolveContainedFile(scratchRoot, filename);
   const statePath = resolveContainedFile(scratchRoot, "triage-state.json");
+  let cleanViews = [];
+  if (views === void 0) {
+    try {
+      cleanViews = sanitizeViews(JSON.parse(await fsp.readFile(statePath, "utf8"))?.views);
+    } catch {
+    }
+  } else {
+    cleanViews = sanitizeViews(views);
+  }
   const counts = { keep: 0, explore: 0, archive: 0, remove: 0 };
   const cleanDecisions = decisions.map((d) => {
     const fullName = sanitizeText(d.fullName, 120);
@@ -37548,8 +37580,8 @@ async function saveTriageDraft({ decisions = [], filename = "triage-draft.md", s
     ...cleanDecisions.map((d) => `| ${d.fullName} | ${d.mode} | ${d.action} | ${d.note} |`)
   ];
   await fsp.writeFile(resolved, lines.join("\n") + "\n", "utf8");
-  await fsp.writeFile(statePath, JSON.stringify({ updatedAt, decisions: cleanDecisions }, null, 2), "utf8");
-  return { saved: cleanDecisions.length, file: resolved, counts };
+  await fsp.writeFile(statePath, JSON.stringify({ updatedAt, decisions: cleanDecisions, views: cleanViews }, null, 2), "utf8");
+  return { saved: cleanDecisions.length, file: resolved, counts, views: cleanViews.length };
 }
 async function loadTriageDraft({ filename = "triage-state.json", scratchRoot }) {
   const resolved = resolveContainedFile(scratchRoot, filename);
@@ -37558,10 +37590,11 @@ async function loadTriageDraft({ filename = "triage-state.json", scratchRoot }) 
     const parsed = JSON.parse(raw);
     return {
       updatedAt: parsed?.updatedAt ?? null,
-      decisions: Array.isArray(parsed?.decisions) ? parsed.decisions : []
+      decisions: Array.isArray(parsed?.decisions) ? parsed.decisions : [],
+      views: sanitizeViews(parsed?.views)
     };
   } catch (err) {
-    if (err?.code === "ENOENT") return { updatedAt: null, decisions: [] };
+    if (err?.code === "ENOENT") return { updatedAt: null, decisions: [], views: [] };
     throw err;
   }
 }
@@ -37772,6 +37805,8 @@ function createStarforgeServer(starsClient = new GitHubStars(), existingServer =
         lists: collections.lists,
         items: enrichedItems,
         savedDecisions: saved.decisions ?? [],
+        // undefined (dropped from JSON) when loading failed, so the UI won't overwrite views it never received
+        savedViews: saved.views,
         trend
       };
       return {
@@ -37925,7 +37960,17 @@ function createStarforgeServer(starsClient = new GitHubStars(), existingServer =
             action: external_exports.enum(["keep", "archive", "explore", "remove"]),
             note: external_exports.string().optional()
           })
-        )
+        ),
+        views: external_exports.array(
+          external_exports.object({
+            name: external_exports.string().min(1).max(40),
+            q: external_exports.string().max(200).optional(),
+            list: external_exports.string().max(100).optional(),
+            lang: external_exports.string().max(60).optional(),
+            triage: external_exports.string().max(20).optional(),
+            sort: external_exports.string().max(20).optional()
+          })
+        ).max(20).optional()
       }),
       _meta: {
         ui: {
@@ -37934,9 +37979,10 @@ function createStarforgeServer(starsClient = new GitHubStars(), existingServer =
         }
       }
     },
-    async ({ decisions, filename }) => {
+    async ({ decisions, filename, views }) => {
       const res = await saveTriageDraft({
         decisions,
+        views,
         filename: filename ?? "triage-draft.md",
         scratchRoot: SCRATCH_DIR
       });

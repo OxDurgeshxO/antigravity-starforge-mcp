@@ -926,10 +926,45 @@ export function buildStarDigest(result, releases = []) {
  * Safely resolve and persist triage draft markdown + JSON state strictly within scratchRoot.
  * Prevents path traversal (`..`), null bytes, and external symlinks.
  */
-export async function saveTriageDraft({ decisions = [], filename = 'triage-draft.md', scratchRoot }) {
+const VIEW_TRIAGE = new Set(['', 'releases', 'untriaged', 'queue', 'keep', 'explore', 'archive', 'remove']);
+const VIEW_SORT = new Set(['pushed', 'stars', 'name']);
+export const MAX_SAVED_VIEWS = 20;
+
+/** Clean workbench saved views (ported from star-hub): unique names up to 40 chars, at most 20, known filter values only. */
+export function sanitizeViews(views = []) {
+  if (!Array.isArray(views)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const v of views) {
+    const name = sanitizeText(v?.name, 40).replace(/\s+/g, ' ');
+    if (!name || seen.has(name.toLowerCase())) continue;
+    seen.add(name.toLowerCase());
+    out.push({
+      name,
+      q: sanitizeText(v.q ?? '', 200),
+      list: sanitizeText(v.list ?? '', 100),
+      lang: sanitizeText(v.lang ?? '', 60),
+      triage: VIEW_TRIAGE.has(v.triage) ? v.triage : '',
+      sort: VIEW_SORT.has(v.sort) ? v.sort : 'pushed'
+    });
+    if (out.length >= MAX_SAVED_VIEWS) break;
+  }
+  return out;
+}
+
+export async function saveTriageDraft({ decisions = [], filename = 'triage-draft.md', scratchRoot, views }) {
   if (!Array.isArray(decisions)) throw new Error('decisions must be an array');
   const resolved = resolveContainedFile(scratchRoot, filename);
   const statePath = resolveContainedFile(scratchRoot, 'triage-state.json');
+  // views omitted: keep the saved ones, so a tag-only save never wipes them
+  let cleanViews = [];
+  if (views === undefined) {
+    try {
+      cleanViews = sanitizeViews(JSON.parse(await fsp.readFile(statePath, 'utf8'))?.views);
+    } catch {}
+  } else {
+    cleanViews = sanitizeViews(views);
+  }
 
   const counts = { keep: 0, explore: 0, archive: 0, remove: 0 };
   const cleanDecisions = decisions.map((d) => {
@@ -952,8 +987,8 @@ export async function saveTriageDraft({ decisions = [], filename = 'triage-draft
     ...cleanDecisions.map((d) => `| ${d.fullName} | ${d.mode} | ${d.action} | ${d.note} |`)
   ];
   await fsp.writeFile(resolved, lines.join('\n') + '\n', 'utf8');
-  await fsp.writeFile(statePath, JSON.stringify({ updatedAt, decisions: cleanDecisions }, null, 2), 'utf8');
-  return { saved: cleanDecisions.length, file: resolved, counts };
+  await fsp.writeFile(statePath, JSON.stringify({ updatedAt, decisions: cleanDecisions, views: cleanViews }, null, 2), 'utf8');
+  return { saved: cleanDecisions.length, file: resolved, counts, views: cleanViews.length };
 }
 
 export async function loadTriageDraft({ filename = 'triage-state.json', scratchRoot }) {
@@ -963,10 +998,11 @@ export async function loadTriageDraft({ filename = 'triage-state.json', scratchR
     const parsed = JSON.parse(raw);
     return {
       updatedAt: parsed?.updatedAt ?? null,
-      decisions: Array.isArray(parsed?.decisions) ? parsed.decisions : []
+      decisions: Array.isArray(parsed?.decisions) ? parsed.decisions : [],
+      views: sanitizeViews(parsed?.views)
     };
   } catch (err) {
-    if (err?.code === 'ENOENT') return { updatedAt: null, decisions: [] };
+    if (err?.code === 'ENOENT') return { updatedAt: null, decisions: [], views: [] };
     throw err;
   }
 }

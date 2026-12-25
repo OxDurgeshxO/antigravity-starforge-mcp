@@ -23,6 +23,17 @@ interface StarRepo {
   isStale?: boolean;
   latestRelease?: { tagName: string; publishedAt: string } | null;
   suggestedLists?: string[];
+  license?: string | null;
+}
+
+/** A named filter combination (ported from star-hub's saved views). */
+interface SavedView {
+  name: string;
+  q: string;
+  list: string;
+  lang: string;
+  triage: string;
+  sort: string;
 }
 
 interface StarListMeta {
@@ -58,6 +69,12 @@ let activeNoteRepo: string | null = null;
 let activeAssignRepo: string | null = null;
 const checkedRepos = new Set<string>();
 const decisions = new Map<string, Decision>();
+const MAX_COMPARE = 4;
+const MAX_VIEWS = 20;
+const compareSet: string[] = [];
+let savedViews: SavedView[] = [];
+// Until the server has sent the saved views, saves omit them so the server keeps what it has.
+let viewsLoaded = false;
 
 const els = {
   count: () => document.getElementById('count')!,
@@ -78,6 +95,12 @@ const els = {
   repoList: () => document.getElementById('repo-list')!,
   sendSummaryBtn: () => document.getElementById('send-summary') as HTMLButtonElement,
   saveBtn: () => document.getElementById('save-draft') as HTMLButtonElement,
+  queuePill: () => document.getElementById('queue-pill') as HTMLButtonElement,
+  viewSelect: () => document.getElementById('view-select') as HTMLSelectElement,
+  viewName: () => document.getElementById('view-name') as HTMLInputElement,
+  viewSave: () => document.getElementById('view-save') as HTMLButtonElement,
+  viewDelete: () => document.getElementById('view-delete') as HTMLButtonElement,
+  compareBox: () => document.getElementById('compare-box')!,
 };
 
 function setStatus(msg: string) {
@@ -116,20 +139,188 @@ function populateSelect(select: HTMLSelectElement, allLabel: string, options: { 
   select.value = prev;
 }
 
-async function persistDraft() {
+async function persistDraft(doneMessage?: string) {
   const payload = [...decisions.values()];
   try {
     setStatus('Saving triage draft to scratch/…');
     const res = await app.callServerTool({
       name: 'app_save_triage_draft',
-      arguments: { decisions: payload, filename: 'triage-draft.md' }
+      arguments: { decisions: payload, filename: 'triage-draft.md', ...(viewsLoaded ? { views: savedViews } : {}) }
     });
     const text = (res as any)?.content?.[0]?.text ?? '{}';
     const data = JSON.parse(text);
-    setStatus(`Saved ${data.saved ?? payload.length} tags -> ${data.file ?? 'scratch/triage-draft.md'}`);
+    setStatus(doneMessage ?? `Saved ${data.saved ?? payload.length} tags -> ${data.file ?? 'scratch/triage-draft.md'}`);
   } catch (err: any) {
     setStatus(`Save error: ${err?.message ?? String(err)}`);
   }
+}
+
+/* ---------- decision queue: archived or stale repos waiting for keep / remove ---------- */
+function isQueueRepo(r: StarRepo): boolean {
+  return Boolean(r.isArchived || r.isStale);
+}
+
+function updateQueuePill() {
+  const items = allRepos.filter(isQueueRepo);
+  const pill = els.queuePill();
+  pill.hidden = items.length === 0;
+  const decided = items.filter((r) => decisions.has(r.full_name)).length;
+  pill.textContent = `Queue: ${decided} of ${items.length} decided`;
+  pill.setAttribute('aria-pressed', String(els.triageFilter().value === 'queue'));
+}
+
+/* ---------- compare up to 4 repos side by side ---------- */
+function toggleCompare(fullName: string) {
+  const i = compareSet.indexOf(fullName);
+  if (i >= 0) {
+    compareSet.splice(i, 1);
+  } else if (compareSet.length >= MAX_COMPARE) {
+    setStatus(`You can compare up to ${MAX_COMPARE} repos at once. Remove one first.`);
+    return;
+  } else {
+    compareSet.push(fullName);
+  }
+  render();
+}
+
+function textCell(tag: 'th' | 'td', text: string, scope?: string) {
+  const el = document.createElement(tag);
+  el.textContent = text;
+  if (scope) el.setAttribute('scope', scope);
+  return el;
+}
+
+const COMPARE_ROWS: [string, (r: StarRepo) => string][] = [
+  ['Stars', (r) => (r.stargazers_count ?? 0).toLocaleString()],
+  ['Language', (r) => r.language || 'none'],
+  ['Last push', (r) => (r.pushed_at ? r.pushed_at.slice(0, 10) : 'unknown')],
+  ['Release (30 days)', (r) => (r.latestRelease?.tagName ? `${r.latestRelease.tagName} (${String(r.latestRelease.publishedAt).slice(0, 10)})` : 'none')],
+  ['License', (r) => (r.license === undefined ? 'unknown' : r.license || 'none')],
+  ['Status', (r) => (r.isArchived ? 'Archived' : r.isStale ? 'Stale (no push for 2 years)' : 'Active')],
+  ['Star list', (r) => r.listName || (r.suggestedLists?.length ? `none (suggested: ${r.suggestedLists.join(', ')})` : 'none')],
+  ['Topics', (r) => (r.topics ?? []).join(', ') || 'none'],
+  ['Your tag', (r) => decisions.get(r.full_name)?.action ?? 'untriaged'],
+  ['Note', (r) => decisions.get(r.full_name)?.note || ''],
+  ['Description', (r) => r.description || 'No description'],
+];
+
+function renderCompare() {
+  const box = els.compareBox();
+  box.replaceChildren();
+  const byName = new Map(allRepos.map((r) => [r.full_name, r]));
+  for (let i = compareSet.length - 1; i >= 0; i--) {
+    if (!byName.has(compareSet[i])) compareSet.splice(i, 1);
+  }
+  if (!compareSet.length) return;
+  const repos = compareSet.map((n) => byName.get(n)!);
+
+  const head = document.createElement('div');
+  head.className = 'compare-head';
+  const title = document.createElement('h2');
+  title.textContent = `Compare (${repos.length})`;
+  const clear = document.createElement('button');
+  clear.type = 'button';
+  clear.className = 'btn';
+  clear.textContent = 'Clear Comparison';
+  clear.addEventListener('click', () => {
+    compareSet.length = 0;
+    render();
+  });
+  head.append(title, clear);
+  if (repos.length < 2) {
+    const hint = document.createElement('span');
+    hint.className = 'muted';
+    hint.textContent = 'Pick at least 2 repos with the Compare button (or press c).';
+    head.appendChild(hint);
+  }
+
+  const table = document.createElement('table');
+  table.setAttribute('aria-label', 'Comparison of selected repositories');
+  const thead = document.createElement('thead');
+  const headRow = document.createElement('tr');
+  headRow.appendChild(textCell('th', '', 'col'));
+  for (const r of repos) headRow.appendChild(textCell('th', r.full_name, 'col'));
+  thead.appendChild(headRow);
+  const tbody = document.createElement('tbody');
+  for (const [label, fn] of COMPARE_ROWS) {
+    const tr = document.createElement('tr');
+    tr.appendChild(textCell('th', label, 'row'));
+    for (const r of repos) tr.appendChild(textCell('td', fn(r)));
+    tbody.appendChild(tr);
+  }
+  table.append(thead, tbody);
+  const scroll = document.createElement('div');
+  scroll.className = 'compare-scroll';
+  scroll.appendChild(table);
+  box.append(head, scroll);
+}
+
+/* ---------- saved views (stored with the triage state in scratch/) ---------- */
+function currentView(name: string): SavedView {
+  return {
+    name,
+    q: els.search().value.trim(),
+    list: els.listFilter().value,
+    lang: els.langFilter().value,
+    triage: els.triageFilter().value,
+    sort: els.sortSelect().value,
+  };
+}
+
+function renderViews(selected = '') {
+  const names = savedViews.map((v) => v.name).sort((a, b) => a.localeCompare(b));
+  populateSelect(els.viewSelect(), names.length ? 'Choose a saved view' : 'No saved views yet', names.map((n) => ({ value: n, label: n })));
+  els.viewSelect().value = names.includes(selected) ? selected : '';
+  els.viewDelete().disabled = !els.viewSelect().value;
+}
+
+async function applyView(name: string) {
+  const v = savedViews.find((x) => x.name === name);
+  if (!v) return;
+  els.search().value = v.q;
+  els.triageFilter().value = v.triage;
+  els.sortSelect().value = v.sort || 'pushed';
+  let missing = '';
+  if (els.listFilter().value !== v.list) {
+    els.listFilter().value = v.list;
+    if (els.listFilter().value !== v.list) missing = ` The star list "${v.list}" no longer exists, so all stars are shown.`;
+    await syncActiveView({ refresh: false });
+  }
+  els.langFilter().value = v.lang;
+  if (els.langFilter().value !== v.lang) missing += ` No loaded repos use ${v.lang}, so all languages are shown.`;
+  render();
+  setStatus(`Showing saved view "${v.name}".${missing}`);
+}
+
+function saveView() {
+  const typed = els.viewName().value.trim().replace(/\s+/g, ' ').slice(0, 40);
+  const name = typed || els.viewSelect().value;
+  if (!name) {
+    setStatus('Type a name for this view first.');
+    els.viewName().focus();
+    return;
+  }
+  const idx = savedViews.findIndex((v) => v.name.toLowerCase() === name.toLowerCase());
+  if (idx < 0 && savedViews.length >= MAX_VIEWS) {
+    setStatus(`You can keep up to ${MAX_VIEWS} saved views. Delete one first.`);
+    return;
+  }
+  const view = currentView(idx >= 0 ? savedViews[idx].name : name);
+  if (idx >= 0) savedViews[idx] = view;
+  else savedViews.push(view);
+  viewsLoaded = true;
+  els.viewName().value = '';
+  renderViews(view.name);
+  void persistDraft(`${idx >= 0 ? 'Updated' : 'Saved'} view "${view.name}".`);
+}
+
+function deleteView() {
+  const name = els.viewSelect().value;
+  if (!name) return;
+  savedViews = savedViews.filter((v) => v.name !== name);
+  viewsLoaded = true;
+  renderViews('');
+  void persistDraft(`Deleted view "${name}".`);
 }
 
 function toggleTag(fullName: string, act: TriageAction) {
@@ -177,7 +368,8 @@ function render() {
     const act = decisions.get(r.full_name)?.action;
     if (triage === 'releases' && !r.latestRelease?.tagName) return false;
     if (triage === 'untriaged' && act) return false;
-    if (triage && triage !== 'untriaged' && triage !== 'releases' && act !== triage) return false;
+    if (triage === 'queue' && !isQueueRepo(r)) return false;
+    if (triage && !['untriaged', 'releases', 'queue'].includes(triage) && act !== triage) return false;
     if (q && scoreStarMatch(r, q, terms) === 0) return false;
     return true;
   });
@@ -196,6 +388,8 @@ function render() {
   if (selectedIndex >= renderedRepos.length) selectedIndex = renderedRepos.length - 1;
 
   updateTagSummary();
+  updateQueuePill();
+  renderCompare();
   els.count().textContent = `${filtered.length} / ${allRepos.length} repos`;
   const container = els.repoList();
   container.replaceChildren();
@@ -203,9 +397,36 @@ function render() {
   if (!filtered.length) {
     const empty = document.createElement('div');
     empty.className = 'loading';
-    empty.textContent = 'No repositories match the active filter.';
+    empty.textContent = triage === 'queue' ? 'Nothing in the decision queue: no archived or stale repos are loaded.' : 'No repositories match the active filter.';
     container.appendChild(empty);
     return;
+  }
+
+  if (triage === 'queue') {
+    const banner = document.createElement('div');
+    banner.className = 'compare-head';
+    const txt = document.createElement('span');
+    txt.className = 'muted';
+    txt.textContent = 'Archived or stale repos. Tag each one keep (key 1) or remove (key 4).';
+    banner.appendChild(txt);
+    if (filtered.length > 1) {
+      const n = Math.min(MAX_COMPARE, filtered.length);
+      const cmpTop = document.createElement('button');
+      cmpTop.type = 'button';
+      cmpTop.className = 'btn';
+      cmpTop.textContent = `Compare Top ${n} by Stars`;
+      cmpTop.addEventListener('click', () => {
+        compareSet.length = 0;
+        [...filtered]
+          .sort((a, b) => (b.stargazers_count ?? 0) - (a.stargazers_count ?? 0))
+          .slice(0, n)
+          .forEach((r) => compareSet.push(r.full_name));
+        render();
+        els.compareBox().scrollIntoView({ block: 'nearest' });
+      });
+      banner.appendChild(cmpTop);
+    }
+    container.appendChild(banner);
   }
 
   filtered.forEach((repo, idx) => {
@@ -352,6 +573,17 @@ function render() {
     });
     actions.appendChild(noteBtn);
 
+    const cmpBtn = document.createElement('button');
+    cmpBtn.type = 'button';
+    cmpBtn.className = 'btn';
+    cmpBtn.textContent = 'Compare';
+    cmpBtn.setAttribute('aria-pressed', String(compareSet.includes(repo.full_name)));
+    cmpBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      toggleCompare(repo.full_name);
+    });
+    actions.appendChild(cmpBtn);
+
     if (allLists.length) {
       const listBtn = document.createElement('button');
       listBtn.type = 'button';
@@ -492,6 +724,12 @@ function hydrateData(sc: any) {
     }
   }
 
+  if (Array.isArray(sc.savedViews)) {
+    savedViews = sc.savedViews.filter((v: any) => v && typeof v.name === 'string' && v.name.trim()).slice(0, MAX_VIEWS);
+    viewsLoaded = true;
+    renderViews(els.viewSelect().value);
+  }
+
   if (Array.isArray(sc.lists)) {
     allLists = sc.lists;
     populateSelect(
@@ -603,6 +841,20 @@ async function init() {
 
   els.listFilter().addEventListener('change', () => void syncActiveView({ refresh: false }));
 
+  els.queuePill().addEventListener('click', () => {
+    els.triageFilter().value = els.triageFilter().value === 'queue' ? '' : 'queue';
+    render();
+  });
+  els.viewSelect().addEventListener('change', () => {
+    els.viewDelete().disabled = !els.viewSelect().value;
+    if (els.viewSelect().value) void applyView(els.viewSelect().value);
+  });
+  els.viewSave().addEventListener('click', saveView);
+  els.viewName().addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') saveView();
+  });
+  els.viewDelete().addEventListener('click', deleteView);
+
   document.addEventListener('keydown', (ev) => {
     const tag = (ev.target as HTMLElement)?.tagName;
     if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') {
@@ -622,6 +874,8 @@ async function init() {
       const target = renderedRepos[selectedIndex].full_name;
       activeNoteRepo = activeNoteRepo === target ? null : target;
       render();
+    } else if (ev.key === 'c' && selectedIndex >= 0 && renderedRepos[selectedIndex]) {
+      toggleCompare(renderedRepos[selectedIndex].full_name);
     } else if (['1', '2', '3', '4'].includes(ev.key) && selectedIndex >= 0 && renderedRepos[selectedIndex]) {
       toggleTag(renderedRepos[selectedIndex].full_name, ACTIONS[Number(ev.key) - 1]);
     }

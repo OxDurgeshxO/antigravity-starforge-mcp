@@ -1,6 +1,11 @@
 # CHANGELOG — antigravity-starforge-mcp
 
 ## [Unreleased]
+Workbench features ported from star-hub:
+- Saved views: name the current search, list, language, status and sort (up to 20). Stored in `scratch/triage-state.json` via `app_save_triage_draft` (new optional `views`); a save without `views` keeps the stored ones. `open_stars_workbench` returns them as `savedViews`.
+- Compare: up to 4 repos side by side (stars, language, last push, release, license, status, list, topics, your tag, note, description). `Compare` button on each card or the `c` key.
+- Decision queue: header pill "Queue: x of y decided" and a status filter for archived or stale repos, with "Compare top 4 by stars".
+
 Ported from the private star-hub dashboard:
 - `stars_daily_delta` matches repos by GitHub id: renames and transfers become change alerts instead of unstar + new star. License and default-branch changes are alerts too. Adds `gains`, `newlyArchived`, `rising` (per-repo star series after 3+ snapshots), `previousUpdatedAt`, `saved` and `guard`.
 - Snapshots are not saved when the star count drops by more than half (likely a failed fetch).

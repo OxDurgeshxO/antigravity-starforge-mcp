@@ -237,6 +237,8 @@ export function createStarforgeServer(starsClient = new GitHubStars(), existingS
         lists: collections.lists,
         items: enrichedItems,
         savedDecisions: saved.decisions ?? [],
+        // undefined (dropped from JSON) when loading failed, so the UI won't overwrite views it never received
+        savedViews: saved.views,
         trend
       };
       return {
@@ -404,7 +406,17 @@ export function createStarforgeServer(starsClient = new GitHubStars(), existingS
             action: z.enum(['keep', 'archive', 'explore', 'remove']),
             note: z.string().optional()
           })
-        )
+        ),
+        views: z.array(
+          z.object({
+            name: z.string().min(1).max(40),
+            q: z.string().max(200).optional(),
+            list: z.string().max(100).optional(),
+            lang: z.string().max(60).optional(),
+            triage: z.string().max(20).optional(),
+            sort: z.string().max(20).optional()
+          })
+        ).max(20).optional()
       }),
       _meta: {
         ui: {
@@ -413,9 +425,10 @@ export function createStarforgeServer(starsClient = new GitHubStars(), existingS
         }
       }
     },
-    async ({ decisions, filename }) => {
+    async ({ decisions, filename, views }) => {
       const res = await saveTriageDraft({
         decisions,
+        views,
         filename: filename ?? 'triage-draft.md',
         scratchRoot: SCRATCH_DIR
       });

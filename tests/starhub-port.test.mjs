@@ -12,8 +12,40 @@ import {
   computeStarSnapshotDelta,
   computeRisingRepos,
   scoreStarRisk,
-  buildStarDigest
+  buildStarDigest,
+  sanitizeViews,
+  saveTriageDraft,
+  loadTriageDraft
 } from '../src/core/github-stars.mjs';
+
+describe('workbench saved views', () => {
+  it('cleans names and values, drops duplicates and caps at 20', () => {
+    const many = Array.from({ length: 25 }, (_, i) => ({ name: `v${i}` }));
+    assert.equal(sanitizeViews(many).length, 20);
+    const v = sanitizeViews([
+      { name: '  Rust   tools ', q: 'cli', triage: 'queue', sort: 'stars' },
+      { name: 'rust tools', q: 'dup' },
+      { name: 'Bad', triage: 'rm -rf', sort: 'evil' },
+      { name: '' },
+      null
+    ]);
+    assert.deepEqual(v.map((x) => x.name), ['Rust tools', 'Bad']);
+    assert.equal(v[0].triage, 'queue');
+    assert.equal(v[1].triage, '');
+    assert.equal(v[1].sort, 'pushed');
+    assert.deepEqual(sanitizeViews('nope'), []);
+  });
+
+  it('a tag-only save keeps the saved views; an explicit list replaces them', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'starforge-views-'));
+    const d = [{ fullName: 'a/x', action: 'keep' }];
+    await saveTriageDraft({ decisions: d, scratchRoot: dir, views: [{ name: 'Mine', lang: 'Go' }] });
+    await saveTriageDraft({ decisions: d, scratchRoot: dir });
+    assert.deepEqual((await loadTriageDraft({ scratchRoot: dir })).views.map((v) => v.name), ['Mine']);
+    await saveTriageDraft({ decisions: d, scratchRoot: dir, views: [] });
+    assert.deepEqual((await loadTriageDraft({ scratchRoot: dir })).views, []);
+  });
+});
 
 const repo = (id, full_name, extra = {}) => ({ id, full_name, stargazers_count: 10, license: 'MIT', default_branch: 'main', ...extra });
 
