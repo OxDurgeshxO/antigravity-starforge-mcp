@@ -323,17 +323,9 @@ export const MOCK_EXTENSIONS = {
       uri: 'ui://starforge/workbench.html',
       status: 'ACTIVE',
       path: 'C:/Users/Durgesh/.gemini/config/plugins/starforge/dist/workbench.html'
-    },
-    {
-      id: 'task:AntigravityHarnessWeeklyUpdate',
-      name: 'AntigravityHarnessWeeklyUpdate',
-      kind: 'scheduled-task',
-      schedule: 'Weekly (Mondays 09:00 AM)',
-      status: 'Ready',
-      path: 'UNIFIED_MASTER_SCHEDULE_MANIFEST.json'
     }
   ],
-  counts: { total: 4, browserMv3: 1, browserInstalled: 0, ideExtensions: 0, sidecars: 1, sep1865Apps: 1, scheduledTasks: 1, cliExtensions: 0 },
+  counts: { total: 3, browserMv3: 1, browserInstalled: 0, ideExtensions: 0, sidecars: 1, sep1865Apps: 1, scheduledTasks: 0, cliExtensions: 0 },
   restrictedPaths: []
 };
 
