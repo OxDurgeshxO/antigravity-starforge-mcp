@@ -81,35 +81,7 @@ export async function scanExtensions(opts = {}) {
     });
   }
 
-  // 4. Windows Unified Scheduled Tasks Manifest
-  const schedPath = path.join(roots.configRoot, 'skills', '_audit', 'reports', 'UNIFIED_MASTER_SCHEDULE_MANIFEST.json');
-  let sched = await readJsoncSafe(schedPath);
-  if (sched._error) {
-    // Handle minor syntax glitch (extra brace before deployed_unified_tasks) safely
-    const { readTextSafe } = await import('../redactor.mjs');
-    const raw = await readTextSafe(schedPath);
-    const m = raw.text?.match(/"deployed_unified_tasks"\s*:\s*(\[[\s\S]*?\])\s*,\s*"desktop_shortcuts"/);
-    if (m) {
-      try { sched = { deployed_unified_tasks: JSON.parse(m[1]) }; } catch { /* ignore */ }
-    }
-  }
-  if (!sched._error && Array.isArray(sched.deployed_unified_tasks)) {
-    for (const t of sched.deployed_unified_tasks) {
-      items.push({
-        id: `task:${t.name}`,
-        name: t.name,
-        kind: 'scheduled-task',
-        version: t.cadence || null,
-        schedule: t.cadence || null,
-        description: String(t.target || '').slice(0, 180),
-        status: t.state || 'Ready',
-        path: schedPath,
-        fileUri: toFileUri(schedPath)
-      });
-    }
-  }
-
-  // 5. GitHub CLI extensions (safe read-only probe, graceful on sandbox ACL)
+  // 4. GitHub CLI extensions (safe read-only probe, graceful on sandbox ACL)
   try {
     const { stdout } = await execFileAsync('gh', ['extension', 'list'], {
       shell: false,

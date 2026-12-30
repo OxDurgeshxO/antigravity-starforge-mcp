@@ -19,8 +19,8 @@ describe('Stage 2 — Extensions, Hierarchy & Intent Simulation', () => {
     assert.ok(ext.items.some((i) => i.kind === 'browser-mv3'));
     assert.ok(ext.items.some((i) => i.kind === 'sidecar'));
     assert.ok(ext.items.some((i) => i.kind === 'sep-1865-app'));
-    assert.ok(ext.items.some((i) => i.kind === 'scheduled-task'));
-    assert.ok(ext.counts.total >= 4);
+    assert.equal(ext.counts.scheduledTasks, 0);
+    assert.ok(ext.counts.total >= 3);
   });
 
   it('returns 6-level hierarchy, frameworks, harnesses, rules token budget, hooks, and agents', async () => {
